@@ -77,6 +77,12 @@ pc save                              최근에 해낸 단계 보기
 pc save 이름 파일.json               저장 (모양은 commands/카톡.json 참고)
 ```
 
+되풀이하는 일은 `repeat`로 묶습니다. 아래는 폰의 목록에서 「페이지 방문하면」이 붙은 것만 하나씩 들어갔다 나옵니다. `on`의 줄이 보이는 화면에서만 누릅니다.
+
+```json
+{ "each": "text \"*원\"", "beside": "text \"페이지 방문하면\"", "on": "text \"오늘의 동전\"", "clear": "text \"확인\"", "repeat": [{ "wait": 3000 }] }
+```
+
 화면이 저장할 때와 달라 누를 것이 하나로 정해지지 않으면 멈춥니다. 저장한 것은 `%LOCALAPPDATA%\pc-engine\saved`에 있습니다.
 
 ## 기능 추가

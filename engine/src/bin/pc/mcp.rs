@@ -24,6 +24,7 @@ const SHOWN: usize = 15;
 fn tools() -> Value {
     let on = json!({ "description": "요소 번호(\"e12\", 폰은 \"p12\"), look에 보이는 줄(button \"전송\"), 탭 번호(\"t1\", scroll만), 또는 shot 그림의 좌표 [x, y] (in 필요)", "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] });
     let text = |d: &str| json!({ "type": "string", "description": d });
+    let many = |d: &str| json!({ "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }], "description": d });
     let step = json!({
         "type": "object", "additionalProperties": false,
         "description": "동작 하나와 거기 딸린 값",
@@ -36,8 +37,16 @@ fn tools() -> Value {
             "open": text("웹 주소(새 탭, in을 주면 그 탭에서) 또는 프로그램·파일. in이 phone이면 폰의 앱 이름이나 주소"),
             "close": text("창이나 탭을 닫는다"),
             "new": { "type": "boolean", "description": "close와 함께: 이번 do에서 새로 뜬 것일 때만" },
-            "unless": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }], "description": "이 줄(edit \"검색\", 창은 앱 \"제목\")이 이미 보이면 건너뛴다. 여럿이면 하나라도" },
-            "wait_for": text("이 글이 나타날 때까지. wait로 최대 시간(ms)"),
+            "unless": many("이 줄(edit \"검색\", 창은 앱 \"제목\")이 이미 보이면 건너뛴다. 여럿이면 하나라도"),
+            "if": many("이 줄이 보일 때만 한다. 여럿이면 하나라도"),
+            "wait_for": many("이 글이 나타날 때까지. 여럿이면 하나라도. wait로 최대 시간(ms)"),
+            "repeat": { "type": "array", "items": { "type": "object" }, "description": "이 단계들을 되풀이한다. 아래 값들은 repeat와 함께만 쓴다" },
+            "until": many("이 줄이 보이면 끝. 한 바퀴마다 wait(ms, 기본 3000)까지 기다려 본다"),
+            "each": text("폰만. 바퀴마다 이 줄(text \"*원\")에 맞는 것을 하나씩 누르고 repeat의 단계를 한 다음 목록으로 돌아온다. 안 보이면 아래로 밀고 더 없으면 끝. on이 꼭 필요함"),
+            "beside": many("each 가운데 같은 줄에 이것이 있는 것만"), "except": many("each 가운데 이것이거나 옆에 이것이 있으면 뺀다"),
+            "on": many("이 줄이 보이는 화면에서만 누른다. 아니면 돌아오거나 멈춘다. 다른 화면에는 없는 줄로"),
+            "clear": many("가리고 있으면 눌러서 닫을 단추. 다른 화면에도 있는 말은 피한다"),
+            "max": { "type": "integer", "description": "최대 바퀴 수. 기본 10, 40까지" },
             "wait": { "type": "integer", "description": "ms 쉬기. 다른 동작과 함께 쓰면 그것이 나타나기를 기다릴 최대 시간" },
             "text": text("set에 넣을 글"), "as": text("[사진에서 읽음] 화면의 아이콘에 붙일 이름. click이나 hover와 함께"), "into": text("type이 들어갈 칸 번호"), "to": on,
             "in": text("창·탭 (w1, t1, 제목 일부) 또는 phone. 없으면 방금 쓰던 것"),
@@ -67,7 +76,7 @@ fn tools() -> Value {
         }), json!(["target", "what"]), false),
         tool("save", "해낸 일을 명령으로 저장한다. 저장하면 run으로 한 번에 다시 한다. 아무것도 안 주면 최근에 해낸 단계를 저장할 수 있는 모양으로 보여 주고, name만 주면 저장된 내용을 보여 준다. \
 요소는 번호 대신 look에 보이는 줄로 적는다: button \"전송\", item \"홍길동, *\"(*는 아무 글), edit = \"\"(이름 없는 빈 칸), button \"닫기\" #2/3(셋 중 둘째), 창은 앱 \"제목\". 하나로 정해지지 않으면 멈추므로 사람 이름처럼 틀리면 안 되는 것은 *로 뭉개지 않는다. \
-매번 달라지는 값은 args에 이름을 적고 {이름}으로 넣는다. 있는 이름으로 저장하면 고쳐지고, steps를 비우면 치운다. 이미 열려 있을 수 있는 것은 unless로 건너뛰고, 필요 없는 단계는 뺀다.", json!({
+매번 달라지는 값은 args에 이름을 적고 {이름}으로 넣는다. 있는 이름으로 저장하면 고쳐지고, steps를 비우면 치운다. 이미 열려 있을 수 있는 것은 unless로 건너뛰고, 필요 없는 단계는 뺀다. 시간을 정해 쉬지 말고 wait_for로 기다리고, 여러 번 하는 일은 repeat로 묶는다.", json!({
             "name": text("명령 이름. 빈칸 없이"), "about": text("무엇을 하는지 한 줄"),
             "args": { "type": "array", "items": { "type": "string" }, "description": "부를 때 받을 값의 이름들" },
             "steps": { "type": "array", "items": { "type": "object" }, "description": "do의 steps와 같은 모양" },
@@ -214,9 +223,9 @@ mod tests {
         let t = tools();
         let steps = &t.as_array().unwrap().iter().find(|t| t["name"] == "do").unwrap()["inputSchema"]["properties"]["steps"]["items"]["properties"];
         for (k, v) in steps.as_object().unwrap() {
-            let x = match v["type"].as_str() { Some("integer") => json!(1), Some("boolean") => json!(true), _ => json!("e1") };
+            let x = match v["type"].as_str() { Some("integer") => json!(1), Some("boolean") => json!(true), Some("array") => json!([]), _ => json!("e1") };
             assert!(serde_json::from_value::<pc_engine::proto::Step>(json!({ k: x })).is_ok(), "{k}");
         }
-        assert_eq!(steps.as_object().unwrap().len(), 23);
+        assert_eq!(steps.as_object().unwrap().len(), 32);
     }
 }

@@ -67,6 +67,12 @@ try {
   check('개수가 달라지면 누르지 않음', r.code !== 0 && r.out.includes('3개여야 하는데 2개'), r.out);
   r = await act({ click: 'button "늦게"', unless: 'button "늦은 단추"' }, { click: 'button "늦게"', unless: ['link "없음"', 'link "첫 *"'] });
   check('이미 있으면 건너뜀', r.code === 0 && r.out.match(/건너뜀/g)?.length === 2, r.out);
+  await act({ open: `${URL0}/item?n=9` });
+  r = await act({ repeat: [{ click: 'button "담기"' }], until: ['text "담김 3"', 'text "없음"'], max: 6, wait: 400 }, { click: 'button "없는 것"', if: 'button "없는 것"' });
+  check('웹에서 보일 때까지 되풀이하고 멈춤', r.code === 0 && r.out.includes('repeat: 3번 하고 끝남') && r.out.includes('없어서 건너뜀') && r.out.includes('담김 3'), r.out);
+  r = await act({ repeat: [{ click: 'button "담기"' }], on: 'text "다른 화면"', max: 2 });
+  check('정한 화면이 아니면 누르지 않음', r.code !== 0 && r.out.includes('화면이 아니라서') && !r.out.includes('담김 4'), r.out);
+  await act({ open: `${URL0}/?q=a` });
   await save('결제', { steps: [{ click: 'button "결제하기"' }] });
   r = await pc('결제');
   const code = r.out.match(/승인 필요 \[(\w{4})\]/)?.[1];
@@ -139,6 +145,8 @@ $k = New-Object Windows.Forms.Timer -Property @{ Interval=60000 }; $k.Add_Tick({
   r = await pc('보내기', '두 번째');
   seen = (await pc('look', 'pc-saved-app')).out;
   check('닫혀 있으면 열었다가 닫음', r.code === 0 && seen.includes('보냄: 두 번째') && !(await pc('look')).out.includes('pc-saved-방'), r.out + seen);
+  r = await act({ repeat: [{ click: 'button "열기"', in: 'pwsh "pc-saved-app"' }], until: room, max: 3 }, { repeat: [{ close: room }], max: 1 });
+  check('앱에서 창이 뜰 때까지 되풀이', r.code === 0 && r.out.includes('1번 하고 끝남') && !(await pc('look')).out.includes('pc-saved-방'), r.out);
   const t = Date.now();
   r = await act({ click: 'button "열기"', in: 'pwsh "pc-saved-*방"', wait: 1500 });
   check('없는 창이면 정한 만큼 기다리고 멈춤', r.code !== 0 && r.out.includes('비슷한 것: "pc-saved-app"') && Date.now() - t > 1500 && Date.now() - t < 3500, r.out);

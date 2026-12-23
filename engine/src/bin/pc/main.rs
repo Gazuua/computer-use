@@ -28,7 +28,9 @@ pc status
       focus open close wait wait_for / 좌표를 쓸 때는 in
 번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
     창은 앱 \"제목\". 나타날 때까지 기다리고, 하나로 정해지지 않으면 멈춤
-    unless: 이 줄이 이미 보이면 건너뜀 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
+    unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
+되풀이: {\"repeat\":[단계], \"until\":\"끝낼 줄\", \"clear\":\"닫을 단추\", \"on\":\"이 화면에서만\", \"max\":10}
+    폰의 목록은 \"each\":\"text \\\"*원\\\"\"를 더하면 하나씩 들어갔다 나옴. beside(옆에 이것이 있는 것만) except(이것은 빼고)
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
     key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus

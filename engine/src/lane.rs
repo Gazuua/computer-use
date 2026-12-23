@@ -59,19 +59,23 @@ pub fn is_phone(spec: &str) -> bool {
 }
 
 /// 어디서 할 단계인지. 적혀 있지 않으면 `last`, 그 세션이 방금 쓰던 곳.
-fn lane_of(s: &Step, last: Lane) -> Lane {
+fn lane_of(s: &Step, last: Lane) -> Lane { place(s).unwrap_or(last) }
+
+/// 단계에 어디인지 적혀 있으면 그곳.
+pub fn place(s: &Step) -> Option<Lane> {
     let of = |on: bool| if on { Lane::Phone } else { Lane::Pc };
-    if let Some(w) = s.r#in.as_ref().or(s.focus.as_ref()).or(s.close.as_ref()) { return of(is_phone(w)); }
+    if let Some(w) = s.r#in.as_ref().or(s.focus.as_ref()).or(s.close.as_ref()) { return Some(of(is_phone(w))); }
     // 어디인지 적지 않은 open은 늘 PC다
-    if s.open.is_some() { return Lane::Pc; }
+    if s.open.is_some() { return Some(Lane::Pc); }
+    if let Some(v) = &s.repeat { return v.iter().find_map(place); }
     let refs = [&s.click, &s.double, &s.right, &s.hover, &s.drag, &s.scroll].into_iter().flatten().filter_map(|t| match t { Target::Ref(r) => Some(r), Target::At(_) => None });
     for r in refs.chain(&s.set).chain(&s.into) {
-        if is_phone(r) { return Lane::Phone; }
-        if let Some(p) = Pick::parse(r) { if p.is_element() { continue } return Lane::Pc; }
+        if is_phone(r) { return Some(Lane::Phone); }
+        if let Some(p) = Pick::parse(r) { if p.is_element() { continue } return Some(Lane::Pc); }
         // p12는 폰의 요소, e12 · t1 · w1은 PC
-        return of(r.starts_with('p'));
+        return Some(of(r.starts_with('p')));
     }
-    last
+    None
 }
 
 /// 같은 곳에서 할 단계끼리 묶는다.
@@ -168,6 +172,7 @@ mod tests {
         assert_eq!(plan(r#"[{"type":"a"}]"#, Pc), [(Pc, 1)]);
         assert_eq!(plan(r#"[{"type":"a"}]"#, Phone), [(Phone, 1)]);
         assert_eq!(plan(r#"[{"scroll":"phone"},{"scroll":"t1"},{"type":"a","into":"p3"},{"click":[1,2],"in":"w1"}]"#, Pc), [(Phone, 1), (Pc, 1), (Phone, 1), (Pc, 1)]);
+        assert_eq!(plan(r#"[{"repeat":[{"wait":1},{"click":"button \"a\"","in":"phone"}]},{"repeat":[{"wait":1}]},{"repeat":[{"click":"e1"}]}]"#, Pc), [(Phone, 2), (Pc, 1)]);
         assert!(plan("[]", Pc).is_empty());
     }
 

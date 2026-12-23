@@ -4,12 +4,15 @@ use super::*;
 use crate::eye::{self, Names, Pic};
 use crate::pick::Seen;
 use crate::policy::To;
+use crate::proto::Lines;
 use serde_json::{Value, json};
 
 const MOVED_LINES: usize = 200;
 const TAP: u64 = 60;
 const HOLD: u64 = 700;
 const LOST: &str = "화면이 바뀌어 그 요소가 없음. look을 다시 하세요";
+
+type Els = Vec<(u32, Item)>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Item {
@@ -45,6 +48,8 @@ struct Screen {
     keyboard: bool,
     rolls: Vec<u64>,
     items: Vec<Item>,
+    /// 화면의 세로 길이
+    tall: i32,
     /// 요소를 알려 주지 않아 사진에서 읽었다
     photo: bool,
     /// 요소도 사진도 얻지 못한 까닭
@@ -57,6 +62,8 @@ pub(super) struct Mob {
     els: HashMap<u32, Item>,
     /// 마지막으로 읽은 사진과, 폰 화면에 견준 크기
     pic: Option<(Pic, f64)>,
+    /// 마지막으로 읽은 때와 읽은 세션, 읽은 것
+    read: Option<(Instant, String, Els)>,
 }
 
 /// 세션마다 따로 두는 것.
@@ -179,7 +186,9 @@ fn rolls(v: &Value) -> Vec<u64> {
 /// 목록이 그쪽으로 밀렸는지. 그대로 있는 머리줄과 아래 단추는 치지 않고, 목록 안의 것이 자리를 옮겼거나 반 넘게 새것인지 본다.
 /// 제목이 다시 펴지며 거꾸로 움직이는 앱이 있어 방향도 본다.
 fn moved(was: &[Item], now: &[Item], down: bool) -> bool {
-    let list = |v: &[Item]| -> Vec<(String, [i32; 4])> { v.iter().filter(|e| e.roll.is_some()).map(|e| (e.line.clone(), e.at)).collect() };
+    let photo = now.iter().any(|e| e.photo);
+    // 사진에서는 무엇이 목록에 들었는지 모른다. 옆으로 넘어가는 광고는 밀린 것이 아니다
+    let list = |v: &[Item]| -> Vec<(String, [i32; 4])> { v.iter().filter(|e| e.roll.is_some() || e.photo).map(|e| (e.line.clone(), if e.photo { [0, e.at[1], 0, e.at[3]] } else { e.at })).collect() };
     let (was, now) = (list(was), list(now));
     let mut steps: Vec<i32> = vec![];
     for (l, at) in &now {
@@ -188,8 +197,9 @@ fn moved(was: &[Item], now: &[Item], down: bool) -> bool {
         if let (Some((_, b)), None) = (old.next(), old.next()) { steps.push([at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0)); }
     }
     let went: Vec<bool> = steps.iter().filter(|d| d.abs() > 8).map(|d| (*d < 0) == down).collect();
-    if !went.is_empty() { return went.iter().filter(|w| **w).count() * 2 > went.len(); }
-    let stay = now.iter().filter(|(l, _)| was.iter().any(|(w, _)| w == l)).count();
+    if went.len() > photo as usize { return went.iter().filter(|w| **w).count() * 2 > went.len(); }
+    // 사진에서는 카드마다 같은 글이 있어 자리까지 봐야 그대로인지 안다
+    let stay = now.iter().filter(|(l, at)| was.iter().any(|(w, b)| w == l && (!photo || (at[1] - b[1]).abs() <= 8))).count();
     stay * 2 < now.len()
 }
 
@@ -220,13 +230,45 @@ pub(super) fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
     p.any(&all) || p.swapped().is_some_and(|q| q.any(&all)) || p.any(&seen(&misread(p, els)))
 }
 
+/// each가 끝을 찾으며 미는 화면 수
+const SCREENS: u32 = 40;
+const AWAY: &str = "on에 적은 화면이 아니라서 누르지 않고 멈춤";
+
+/// 그것과, 같은 줄에 나란히 있는 글. 목록의 단추는 제 이름만으로는 어느 것인지 모른다. 왼쪽에 있으면 왼쪽 것만 본다.
+fn beside(items: &[Item], e: &Item) -> Vec<String> {
+    let (y, by) = (e.center().1, (e.at[3] - e.at[1]) * 3 / 2);
+    let row: Vec<&Item> = items.iter().filter(|x| x.node != e.node && !x.name.is_empty() && !x.secret && (x.center().1 - y).abs() <= by).collect();
+    let left: Vec<&Item> = row.iter().copied().filter(|x| x.at[2] <= e.at[0]).collect();
+    if left.is_empty() { row } else { left }.into_iter().chain([e]).map(|x| x.name.clone()).collect()
+}
+
+/// `want`에 맞고 옆에 `only`가 있으며 `not`이 없는 것 가운데, `done`에 없는 맨 위의 것.
+fn next_of(els: &[(u32, Item)], want: &Pick, only: &[Pick], not: &[Pick], done: &[Vec<String>], tall: i32) -> Option<usize> {
+    let items: Vec<Item> = els.iter().map(|(_, e)| e.clone()).collect();
+    let mut hits: Vec<usize> = (0..els.len()).filter(|i| any(want, &els[*i..*i + 1])).collect();
+    // 화면 아래에 걸쳐 옆의 글이 잘렸을 수 있는 것은 더 밀고 나서 본다
+    hits.retain(|i| { let e = &items[*i]; e.center().1 + (e.at[3] - e.at[1]) * 2 < tall });
+    hits.sort_by_key(|i| (items[*i].at[1], items[*i].at[0]));
+    hits.into_iter().find(|i| {
+        let row = beside(&items, &items[*i]);
+        let near: Vec<(u32, Item)> = els.iter().filter(|(_, x)| row.contains(&x.name) && (x.center().1 - items[*i].center().1).abs() <= (items[*i].at[3] - items[*i].at[1]) * 3 / 2).cloned().collect();
+        (only.is_empty() || only.iter().any(|p| any(p, &near))) && !not.iter().any(|p| any(p, &near)) && !done.iter().any(|d| same_row(d, &row))
+    })
+}
+
+/// 읽을 때마다 조금 다르게 읽히는 것은 같은 것으로 친다. 다른 것을 같다고 하면 하나를 거를 뿐이고, 같은 것을 다르다고 하면 두 번 누른다.
+fn same_row(a: &[String], b: &[String]) -> bool { a == b || a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || eye::alike(a, b)) }
+
 /// 글로 찾을 때. 사진에서 다르게 읽힌 것도 본다.
 pub(super) fn says(e: &Item, low: &str) -> bool {
     e.line.to_lowercase().contains(low) || e.photo && e.names.iter().any(|t| t.to_lowercase().contains(low) || eye::ends_like(t, low))
 }
 
 impl Worker {
-    fn droid(&self, op: &str, args: Value) -> R<Value> { self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v) }
+    fn droid(&mut self, op: &str, args: Value) -> R<Value> {
+        if !["tree", "state"].contains(&op) { self.mob.read = None; }
+        self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v)
+    }
 
     pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.me.mob.now.pkg) }
 
@@ -269,18 +311,24 @@ impl Worker {
             let n = *self.mob.refs.entry(e.node).or_insert_with(|| { let n = self.next_ref; self.next_ref += 1; n });
             out.push((n, e.clone()));
         }
-        self.me.mob.now = Screen { app: s("app"), pkg, title: s("title"), keyboard: v["ime"] == true, rolls: if photo { vec![] } else { rolls(&v) }, items, photo, blind };
+        self.me.mob.now = Screen { app: s("app"), pkg, title: s("title"), keyboard: v["ime"] == true, rolls: if photo { vec![] } else { rolls(&v) }, items, tall: v["h"].as_i64().unwrap_or(0) as i32, photo, blind };
+        self.mob.read = Some((Instant::now(), self.who.clone(), out.clone()));
         Ok(out)
+    }
+
+    /// 방금 읽고 아무것도 안 했으면 그것을 쓴다. 누르기 전에는 따로 다시 확인한다.
+    fn droid_now(&mut self) -> R<Vec<(u32, Item)>> {
+        match &self.mob.read { Some((t, who, els)) if t.elapsed() < Duration::from_millis(300) && *who == self.who => Ok(els.clone()), _ => self.droid_read(false) }
     }
 
     /// 화면을 찍어 읽는다. `settle`이면 움직임이 멎을 때까지 기다린다.
     fn droid_picture(&mut self, pkg: &str, settle: bool) -> R<Vec<Item>> {
         let mut now = self.droid_snap()?;
-        let t = Instant::now();
+        let (t, mut rest) = (Instant::now(), eye::Rest::default());
         while settle && t.elapsed() < Duration::from_secs(4) {
             sleep(350);
             let next = self.droid_snap()?;
-            let still = next.0.still(&now.0);
+            let still = rest.see(&now.0, &next.0);
             now = next;
             if still { break; }
         }
@@ -422,29 +470,47 @@ impl Worker {
 
     fn droid_find(&mut self, p: &Pick, spec: &str) -> R<Item> {
         self.droid_return()?;
-        let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(Duration::from_secs(8)));
+        let skip = std::mem::take(&mut self.skip);
+        let limit = self.patience.unwrap_or(Duration::from_secs(8));
+        self.droid_settled(limit, &skip, |els| one(p, els)).map_err(|e| if e == replay::HERE { e } else { format!("{spec} {e}") })
+    }
+
+    /// 고른 것이 나타나 제자리에 멎을 때까지. 화면의 다른 곳은 움직여도 된다.
+    fn droid_settled(&mut self, limit: Duration, skip: &[Pick], pick: impl Fn(&[(u32, Item)]) -> Result<usize, String>) -> R<Item> {
+        let (t, mut was) = (Instant::now(), None);
+        let mut read = self.droid_now();
         loop {
             halted()?;
-            let why = match self.droid_read(false) {
+            let why = match read {
                 Err(e) => e,
-                Ok(els) => match one(p, &els) {
+                Ok(els) if skip.iter().any(|p| any(p, &els)) => return Err(replay::HERE.into()),
+                Ok(els) => match pick(&els) {
                     Err(e) => { was = None; e }
                     Ok(i) => {
-                        let e = els[i].1.clone();
-                        if was.as_ref().is_some_and(|w: &Item| w.node == e.node && if e.photo { near(w, &e, 8) } else { w.at == e.at }) {
+                        let (n, e) = els[i].clone();
+                        let stays = was.as_ref().is_some_and(|w: &Item| w.node == e.node && if e.photo { near(w, &e, 8) } else { w.at == e.at });
+                        // 승인을 받아야 하는 것이면 금액과 받는 사람까지 다시 읽는다
+                        let light = e.photo && e.names.iter().all(|n| self.pol.gate_read(n) == Gate::Free);
+                        if stays || light && self.droid_calm(&e)? {
                             if self.me.mob.seen.is_empty() { self.droid_keep(&els); }
-                            self.mob.els.insert(els[i].0, e.clone());
+                            self.mob.els.insert(n, e.clone());
                             return Ok(e);
                         }
                         was = Some(e);
-                        sleep(80);
-                        continue;
+                        "자리가 계속 움직임".into()
                     }
                 },
             };
-            if t.elapsed() > limit { return Err(format!("{spec} {why}")); }
-            sleep(200);
+            if t.elapsed() > limit { return Err(why); }
+            sleep(if was.is_some() { 80 } else { 200 });
+            read = self.droid_read(false);
         }
+    }
+
+    /// 다시 찍어 그 자리가 그대로인지만 본다. 글자를 다시 읽지 않아 빠르다.
+    fn droid_calm(&mut self, e: &Item) -> R<bool> {
+        let now = self.droid_snap()?;
+        Ok(self.mob.pic.as_ref().is_some_and(|(p, k)| p.calm(&now.0, e.at.map(|v| (v as f64 * k) as i32))))
     }
 
     /// 번호나 줄이 가리키는 폰의 요소.
@@ -471,6 +537,55 @@ impl Worker {
         if p.is_phone() { return Ok(p.any(&[Seen { kind: "phone", name: &self.me.mob.now.app, value: &self.me.mob.now.pkg, line: "" }])); }
         if !p.is_element() { return Err("폰에서 할 단계의 unless에는 폰의 요소나 phone \"앱\"을 적으세요".into()); }
         Ok(any(p, &els))
+    }
+
+    /// 이 가운데 하나라도 보이는지. 화면은 한 번만 읽는다.
+    pub(super) fn droid_any(&mut self, all: &[Pick]) -> R<bool> {
+        let els = self.droid_now()?;
+        Ok(all.iter().any(|p| any(p, &els)))
+    }
+
+    /// 지금 앞에 있는 앱.
+    pub(super) fn droid_app(&mut self) -> R<String> { Ok(self.droid("state", json!({}))?["pkg"].as_str().unwrap_or("").to_string()) }
+
+    /// 누르고 들어갔던 곳에서 한 걸음 돌아온다.
+    pub(super) fn droid_back(&mut self, home: &str) -> R<()> {
+        let pkg = self.droid_app()?;
+        // 우리가 누른 것으로는 홈 화면에 가지 않는다
+        if pkg != home && pkg.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
+        if pkg == home { self.droid("key", json!({ "key": "back" }))?; } else { self.droid("open", json!({ "what": home }))?; }
+        self.record(if pkg == home { "key" } else { "open" }, &Ok("돌아옴".into()));
+        Ok(())
+    }
+
+    /// `each`에 맞는 것 가운데 아직 안 누른 맨 위의 것을 누른다. 안 보이면 아래로 밀며 찾고, 끝까지 없으면 None.
+    pub(super) fn droid_next(&mut self, s: &Step, spec: &str, done: &mut Vec<Vec<String>>) -> R<Option<String>> {
+        let pick = |l: &str| replay::element(l).ok_or_else(|| format!("look에 보이는 줄을 적으세요: {l}"));
+        let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
+        let (want, only, not, on) = (pick(spec)?, picks(&s.beside)?, picks(&s.except)?, picks(&s.on)?);
+        let mut last = false;
+        for _ in 0..SCREENS {
+            let tall = self.me.mob.now.tall;
+            let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
+                if !on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
+                next_of(els, &want, &only, &not, done, tall).ok_or_else(|| "없음".to_string())
+            };
+            match self.droid_settled(Duration::from_millis(if last { 1500 } else { 400 }), &[], choose) {
+                Ok(e) => {
+                    let name = beside(&self.me.mob.now.items, &e);
+                    let r = self.droid_do(&Step { click: Some(Target::Ref(spec.into())), ..Step::default() }, On::El(Box::new(e)));
+                    if let Err(e) = r { return Err(match self.wanted.take() { Some(c) => format!("승인이 필요한 \"{}\" 앞에서 멈춤. repeat 밖에서 따로 하세요", c.what), None => e }); }
+                    done.push(name.clone());
+                    return Ok(Some(name.join(" ")));
+                }
+                Err(e) if e == "없음" => {}
+                Err(e) => return Err(e),
+            }
+            if last { return Ok(None); }
+            // 막 돌아왔으면 제목만 뜨고 목록은 아직일 수 있다. 끝인 것 같으면 한 번 더 본다
+            last = self.droid_scroll(&On::Screen, true, 1, false)? == 0;
+        }
+        Ok(None)
     }
 
     pub(super) fn droid_line_of(&mut self, n: u32) -> Option<String> {
@@ -511,7 +626,7 @@ impl Worker {
         self.consent(Consent { what, place, facts: facts(&lines) })
     }
 
-    fn touch(&self, path: &[(i32, i32)], ms: u64, times: u32, hold: u64) -> R<()> {
+    fn touch(&mut self, path: &[(i32, i32)], ms: u64, times: u32, hold: u64) -> R<()> {
         let path: Vec<[i32; 2]> = path.iter().map(|(x, y)| [*x, *y]).collect();
         self.droid("touch", json!({ "path": path, "ms": ms, "times": times, "hold": hold })).map(|_| ())
     }
@@ -525,7 +640,7 @@ impl Worker {
             if !down { ids.reverse(); }
             ids
         };
-        let push = |w: &Self, id: Option<u64>, finger: bool| w.droid("scroll", json!({ "node": id, "down": down, "pages": 1, "finger": finger }));
+        let push = |w: &mut Self, id: Option<u64>, finger: bool| w.droid("scroll", json!({ "node": id, "down": down, "pages": 1, "finger": finger }));
         let mut ids = order(self);
         let (mut at, mut lied, mut again) = (if finger { ids.len() } else { 0 }, finger || ids.is_empty(), true);
         for went in 0..pages {
@@ -653,12 +768,11 @@ impl Worker {
         if s.focus.is_some() { return self.droid("wake", json!({})).map(|_| "폰 화면을 켬".into()); }
         if s.close.is_some() { return Err("폰 앱은 key home으로 나가세요".into()); }
         if let Some(q) = &s.wait_for {
-            let (t, low) = (Instant::now(), q.to_lowercase());
+            let (t, wants) = (Instant::now(), replay::wants(q));
             let limit = Duration::from_millis(s.wait.unwrap_or(8000).min(60_000));
-            let pick = replay::element(q);
             loop {
                 halted()?;
-                if self.droid_read(false).is_ok_and(|els| match &pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| says(e, &low)) }) {
+                if self.droid_read(false).is_ok_and(|els| wants.iter().any(|(pick, low)| match pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| says(e, low)) })) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
                 }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
@@ -771,6 +885,26 @@ mod tests {
         let n = |i: u64, p: Option<u64>, h: i64, f: &str| json!({ "i": i, "p": p, "b": [0, 0, 100, h], "f": f });
         assert_eq!(rolls(&json!({ "nodes": [n(9, None, 50, "S"), n(1, None, 200, "S"), n(2, Some(1), 200, ""), n(3, Some(2), 180, "S"), n(4, Some(3), 60, "S")] })), [1, 3]);
         assert!(rolls(&json!({ "nodes": [n(1, None, 200, "c")] })).is_empty());
+    }
+
+    #[test]
+    fn walks_a_list_one_by_one() {
+        let shown = |name: &str| -> Vec<(u32, Item)> { drawn(name).into_iter().enumerate().map(|(i, e)| (i as u32, e)).collect() };
+        let p = |s: &str| vec![Pick::parse(s).unwrap()];
+        let (a, b) = (shown("coins"), shown("coins2"));
+        let want = p("text \"*원\"");
+        let next = |els: &[(u32, Item)], only: &[Pick], not: &[Pick], done: &[Vec<String>], tall| next_of(els, &want[0], only, not, done, tall).map(|i| els[i].1.name.clone());
+        let (visit, game) = (p("text \"페이지 방문하면\""), p("text \"단추 놀이\""));
+        assert_eq!(next(&a, &[], &[], &[], 2316).as_deref(), Some("7원"));
+        assert_eq!(next(&a, &visit, &[], &[], 2316).as_deref(), Some("1원"));
+        assert_eq!(next(&a, &visit, &game, &[], 2316).as_deref(), Some("2원"));
+        // 화면이 거기서 잘렸으면 아직 누르지 않는다
+        assert_eq!(next(&a, &visit, &game, &[], 1930), None);
+        let done = vec![vec!["페이지 방문하면".to_string(), "반값 쿠폰 구경".into(), "2원".into()]];
+        assert_eq!(next(&a, &visit, &game, &done, 2316), None);
+        assert_eq!(next(&b, &visit, &game, &done, 2316).as_deref(), Some("3원"));
+        let of = |v: &[(u32, Item)]| v.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>();
+        assert!(moved(&of(&a), &of(&b), true) && !moved(&of(&b), &of(&b), true) && !moved(&of(&a), &of(&a), false));
     }
 
     #[test]

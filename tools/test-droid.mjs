@@ -60,6 +60,7 @@ const world = {
   run(j) {
     this.log.push(j.op);
     const pkg = this.at === 'home' ? 'com.home.test' : this.at === 'approve' ? 'io.github.gazuua.pcapprove' : 'com.shop.test';
+    if (this.bank && this.tour) { const r = this.tour(j); if (r !== undefined) return r; }
     if (this.bank) {
       if (j.op === 'state') return { pkg: 'com.bank.test', app: '시험은행', locked: false };
       if (j.op === 'tree') return { w: 1080, h: 2316, pkg: 'com.bank.test', app: '시험은행', title: '', nodes: this.nodes() };
@@ -317,6 +318,65 @@ try {
   world.black = true;
   o = (await pc('look', 'phone')).out;
   check('찍기를 막은 앱은 까닭을 알리고 누르지 않음', o.includes('찍기를 막음') && (await poke([540, 2150])).includes('볼 수 없음') && world.sent === 1, o);
+  world.black = false;
+
+  // 되풀이: 목록의 것을 하나씩 눌러 들어갔다 나온다
+  const walk = { each: 'text "*원"', beside: 'text "페이지 방문하면"', except: 'text "단추 놀이"', on: 'text "오늘의 동전"', clear: 'text "확인"', repeat: [{ wait: 50 }] };
+  const trip = () => ({ got: [], taps: [], opened: 0, backs: 0, away: '' });
+  let at = trip();
+  const inside = (p, [x, y, x2, y2]) => p[0] >= x && p[0] < x2 && p[1] >= y && p[1] < y2;
+  const spots = { coins: [[738, 600, 972, 702, 'ride'], [738, 1209, 972, 1311, 'button'], [738, 1818, 972, 1920, 'coupon']], coins2: [[738, 1209, 972, 1311, 'bag']], got: [[144, 1038, 936, 1194, 'ok']] };
+  world.tour = (j) => {
+    if (at.away) {
+      if (j.op === 'state') return { pkg: at.away, app: '다른 앱', locked: false };
+      if (j.op === 'tree') return { w: 1080, h: 2316, pkg: at.away, app: '다른 앱', title: '', nodes: [{ i: 1, c: 'TextView', t: '다른 앱의 1원', b: [0, 100, 1000, 200], f: 'c' }] };
+      if (j.op === 'open') { at.opened++; at.away = ''; return { app: '시험은행', pkg: 'com.bank.test' }; }
+    }
+    if (j.op === 'touch') {
+      const hit = (spots[world.bank] || []).find((b) => inside(j.path[0], b))?.[4] || `${world.bank} ${j.path[0]}`;
+      at.taps.push(hit);
+      if (hit === 'coupon') { at.got.push(hit); world.bank = 'visit'; } else if (hit === 'bag') { at.got.push(hit); at.away = 'com.shop.test'; } else if (hit === 'ok') world.bank = 'coins';
+      return null;
+    }
+    if (j.op === 'key') { at.backs++; if (world.bank === 'visit') world.bank = 'got'; return null; }
+    if (j.op === 'scroll') { if (world.bank === 'coins') world.bank = j.down ? 'coins2' : 'coins'; return 1; }
+  };
+  world.bank = 'coins';
+  const t1 = Date.now();
+  o = await did(walk);
+  console.log(o.split('\n')[0], `${Date.now() - t1}ms`);
+  check('받을 것만 하나씩 들어갔다 나옴', at.got.join() === 'coupon,bag' && at.taps.join() === 'coupon,ok,bag' && at.backs === 1 && at.opened === 1 && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  world.bank = 'coins2'; at = trip();
+  o = await did({ repeat: [{ click: 'text "3원"' }], on: 'text "오늘의 동전"', until: 'button "다른 앱의 1원"', max: 3 });
+  check('끝난 화면이면 on이 없어도 되돌아가지 않음', at.taps.join() === 'bag' && !at.opened && !at.backs && o.includes('1번 하고 끝남'), JSON.stringify(at) + o);
+  at = trip(); world.bank = 'home'; await pc('look', 'phone');
+  o = await did(walk);
+  check('정한 화면이 아니면 금액이 있어도 안 누름', !at.taps.length && !at.backs && o.includes('화면이 아니라서') && o.includes('실패'), JSON.stringify(at) + o);
+  world.bank = 'coins'; at = trip();
+  o = await did({ ...walk, max: 1 });
+  check('max까지만 하고 목록으로 돌아와 있음', at.taps.join() === 'coupon,ok' && world.bank === 'coins' && o.includes('max까지만'), JSON.stringify(at) + o);
+  world.bank = 'coins'; at = trip();
+  const tour = world.tour;
+  world.tour = (j) => { if (j.op === 'touch') { at.taps.push('x'); at.away = 'com.sec.android.app.launcher'; return null; } return tour(j); };
+  o = await did(walk);
+  check('사용자가 홈으로 나가면 되돌리지 않고 멈춤', at.taps.length === 1 && !at.opened && o.includes('사용자가'), JSON.stringify(at) + o);
+  world.tour = tour; world.bank = 'send'; at = trip(); await pc('look', 'phone');
+  o = await did({ repeat: [{ click: 'text "이체하기"' }], max: 3 });
+  check('되풀이 안에서 승인이 필요하면 누르지 않고 멈춤', !at.taps.length && o.includes('승인이 필요한') && !/\[\w{4}\]/.test(o), JSON.stringify(at) + o);
+  world.tour = null;
+
+  // 있을 때만, 이것이 보일 때까지
+  world.bank = ''; world.at = 'home'; await pc('look', 'phone');
+  o = await did({ repeat: [{ click: 'button "가게"', if: 'button "가게"' }, { click: 'button "주문서로"', if: 'button "주문서로"' }], until: ['text "없는 글"', 'button "결제하기"'], max: 5 });
+  check('보일 때까지 되풀이', world.at === 'pay' && /repeat: \d번 하고 끝남/.test(o), o);
+  o = await did({ click: 'button "가게"', if: 'button "가게"' }, { click: 'button "가게"', unless: 'button "결제하기"' }, { wait_for: ['없는 글', '김철수'] });
+  check('없으면 건너뛰고, 여럿 가운데 하나를 기다림', o.includes('1 click: 없어서 건너뜀') && o.includes('2 click: 이미 있어 건너뜀') && /3 wait_for: \d+ms/.test(o), o);
+  o = await did({ repeat: [{ wait: 1 }], until: 'text "없는 글"', max: 2, wait: 100 });
+  check('끝내 안 나타나면 실패', o.includes('2번 해도'), o);
+  world.at = 'home'; await pc('look', 'phone'); setTimeout(() => { world.at = 'pay'; }, 900);
+  o = await did({ click: 'button "주문서로"', unless: 'button "결제하기"' });
+  check('기다리는 동안 이미 된 화면이 나타나면 건너뜀', o.includes('이미 있어 건너뜀') && +o.match(/\((\d+)ms/)[1] < 3000, o);
+  check('되풀이도 저장할 모양으로 남음', (await pc('save')).out.includes('"repeat"'));
   world.bank = '';
   check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
   }

@@ -2,14 +2,21 @@
 use super::*;
 use crate::lane::{Place, Recent};
 use crate::pick::{Seen, escape};
+use crate::proto::Lines;
 
 /// 앱의 요소나 창이 나타나기를 기다리는 시간. 단계에 wait가 있으면 그만큼
 const PATIENT: Duration = Duration::from_secs(5);
+/// 건너뛴 까닭
+pub(super) const HERE: &str = "이미 있어 건너뜀";
+const NONE: &str = "없어서 건너뜀";
 /// 적어 두는 단계 수
 const KEEP: usize = 60;
 
 /// 글이 아니라 요소를 가리키는 줄이면.
 pub(super) fn element(s: &str) -> Option<Pick> { Pick::parse(s).filter(Pick::is_element) }
+
+/// 기다릴 것들. 요소를 가리키는 줄이 아니면 그 글이 든 줄을 찾는다.
+pub(super) fn wants(l: &Lines) -> Vec<(Option<Pick>, String)> { l.all().iter().map(|q| (element(q), q.to_lowercase())).collect() }
 
 fn seen<'a>(els: &'a [(u32, El)], lines: &'a [String]) -> Vec<Seen<'a>> {
     els.iter().zip(lines).map(|((_, e), l)| Seen { kind: e.kind_name(), name: &e.name, value: e.value.as_deref().unwrap_or(""), line: l }).collect()
@@ -89,7 +96,7 @@ impl Worker {
 
     /// 지금 보이는지만 본다. 기다리지 않는다.
     fn there(&mut self, spec: &str, within: &Option<String>) -> R<bool> {
-        let p = Pick::parse(spec).ok_or_else(|| format!("unless에는 look에 보이는 줄을 적으세요: {spec}"))?;
+        let p = Pick::parse(spec).ok_or_else(|| format!("조건에는 look에 보이는 줄을 적으세요: {spec}"))?;
         if self.lane == Lane::Phone || p.is_phone() { return self.droid_there(&p); }
         if p.is_tab() && self.link.up() { return self.web_there(&p, None); }
         if !p.is_element() { return Ok(p.any(&windows_seen(&win::list()))); }
@@ -100,18 +107,31 @@ impl Worker {
         Ok(self.view(w, false)?.shows(&p))
     }
 
-    pub(super) fn once(&mut self, s: &Step) -> R<String> {
-        self.patience = s.wait.filter(|_| s.wait_for.is_none()).map(|ms| Duration::from_millis(ms.min(60_000)));
-        let r = self.unless_there(s);
-        self.patience = None;
-        r
+    /// 이 가운데 하나라도 지금 보이는지.
+    pub(super) fn any_there(&mut self, l: &Lines, within: &Option<String>) -> R<bool> {
+        if self.lane == Lane::Phone && let Some(all) = l.all().iter().map(|s| element(s)).collect::<Option<Vec<_>>>() { return self.droid_any(&all); }
+        for s in l.all() { if self.there(s, within)? { return Ok(true); } }
+        Ok(false)
     }
 
-    fn unless_there(&mut self, s: &Step) -> R<String> {
-        for u in s.unless.iter().flat_map(|u| u.all()) { if self.there(u, &s.r#in)? { return Ok("이미 있어 건너뜀".into()); } }
+    /// `if`와 `unless`를 보고 한다.
+    pub(super) fn guarded(&mut self, s: &Step) -> R<String> {
+        if let Some(l) = &s.r#if && !self.any_there(l, &s.r#in)? { return Ok(NONE.into()); }
+        // 폰에서는 누를 것을 찾는 동안 함께 본다. 화면이 아직 안 떴을 때 정하면 틀린다
+        let on = [&s.click, &s.double, &s.right].into_iter().flatten().any(|t| matches!(t, Target::Ref(r) if element(r).is_some()));
+        self.skip = s.unless.as_ref().filter(|_| on && self.lane == Lane::Phone).and_then(|l| l.all().iter().map(|s| element(s)).collect::<Option<Vec<_>>>()).unwrap_or_default();
+        if let Some(l) = s.unless.as_ref().filter(|_| self.skip.is_empty()) && self.any_there(l, &s.r#in)? { return Ok(HERE.into()); }
+        self.patience = s.wait.filter(|_| s.wait_for.is_none() && s.repeat.is_none()).map(|ms| Duration::from_millis(ms.min(60_000)));
+        let r = self.step(s);
+        (self.patience, self.skip) = (None, vec![]);
+        match r { Err(e) if e == HERE => Ok(e), r => r }
+    }
+
+    pub(super) fn once(&mut self, s: &Step) -> R<String> {
         let (mut kept, at, line) = self.reusable(s);
         self.named = None;
-        let r = self.step(s)?;
+        let r = self.guarded(s)?;
+        if [HERE, NONE].contains(&r.as_str()) { return Ok(r); }
         // 이름을 붙였으면 다음에는 좌표가 아니라 그 이름으로 찾는다
         if let Some(line) = self.named.take() {
             for t in [&mut kept.click, &mut kept.double, &mut kept.right, &mut kept.hover].into_iter().flatten() { *t = Target::Ref(line.clone()); }

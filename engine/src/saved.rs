@@ -17,7 +17,11 @@ pub struct Saved {
 }
 
 /// 요소·창·탭을 가리키는 값
-const PLACES: [&str; 14] = ["click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for"];
+const PLACES: [&str; 21] = [
+    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "on", "clear", "until",
+];
+/// 줄을 여럿 적을 수 있는 것
+const MANY: [&str; 8] = ["unless", "wait_for", "if", "beside", "except", "on", "clear", "until"];
 
 /// 이 PC에서만 쓰는 것을 두는 폴더. 사람 이름 같은 것이 들어가므로 저장소에 두지 않는다.
 pub fn dir() -> PathBuf {
@@ -25,12 +29,17 @@ pub fn dir() -> PathBuf {
 }
 
 fn is_number(s: &str) -> bool {
-    s.strip_prefix(['e', 'w', 't']).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    s.strip_prefix(['e', 'w', 't', 'p']).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// `{이름}`들.
 fn holes(s: &str) -> Vec<&str> {
     s.split('{').skip(1).filter_map(|p| p.split_once('}').map(|(n, _)| n)).filter(|n| !n.is_empty() && n.chars().count() <= 20).collect()
+}
+
+/// 되풀이 안의 단계까지 모두.
+fn all_steps(v: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
+    v.iter().flat_map(|m| std::iter::once(m.clone()).chain(m.get("repeat").and_then(Value::as_array).into_iter().flatten().filter_map(|s| s.as_object().cloned()))).collect()
 }
 
 fn words(v: &Value) -> Vec<&str> {
@@ -52,7 +61,7 @@ fn site(s: &str) -> String {
 pub fn place_in(line: &str) -> Option<String> {
     let (n, rest) = line.split_once(' ')?;
     if n == "phone" { return Some(n.into()); }
-    if !is_number(n) || n.starts_with('e') { return None; }
+    if !is_number(n) || n.starts_with(['e', 'p']) { return None; }
     let (app, _) = rest.split_once(" \"")?;
     if n.starts_with('w') { return Some(app.to_lowercase()); }
     let host = rest.rsplit_once("\" ")?.1.split(' ').next()?;
@@ -90,7 +99,7 @@ impl Saved {
     /// 어느 앱과 사이트의 명령인지. 적힌 창과 주소에서 알아낸다.
     pub fn places(&self) -> Vec<String> {
         let mut out: Vec<String> = vec![];
-        for (k, v) in self.steps.iter().flatten() {
+        for (k, v) in all_steps(&self.steps).iter().flatten() {
             for s in words(v) {
                 let p = match k.as_str() {
                     "open" if s.starts_with("http") => Some(site(s)),
@@ -112,24 +121,23 @@ impl Saved {
     /// 다음에도 그대로 쓸 수 있는지.
     pub fn check(&self) -> Result<(), String> {
         if self.steps.is_empty() { return Err("steps가 비어 있음".into()); }
-        let mut used: Vec<&str> = vec![];
+        let mut used: Vec<String> = vec![];
         for (i, m) in self.steps.iter().enumerate() {
             let err = |e: String| Err(format!("{}번째 단계: {e}", i + 1));
             match serde_json::from_value::<Step>(Value::Object(m.clone())) {
                 Err(e) => return err(e.to_string()),
-                Ok(s) if s.verbs().len() != 1 => return err("동작은 한 단계에 하나".into()),
-                Ok(_) => {}
+                Ok(s) => if let Err(e) = s.verb() { return err(e) },
             }
-            for (k, v) in m {
+            for (k, v) in all_steps(std::slice::from_ref(m)).iter().flatten().filter(|(k, _)| *k != "repeat") {
                 let place = PLACES.contains(&k.as_str());
-                if v.is_array() && k != "unless" { return err(format!("{k}: 좌표는 다음에 맞지 않음. look에 보이는 줄로 적으세요")); }
+                if v.is_array() && !MANY.contains(&k.as_str()) { return err(format!("{k}: 좌표는 다음에 맞지 않음. look에 보이는 줄로 적으세요")); }
                 for s in words(v) {
                     if place && is_number(s) { return err(format!("{k}: 번호 {s}는 다음에 달라짐. look에 보이는 줄로 적으세요 (예: button \"전송\")")); }
-                    for h in holes(s) { if self.args.iter().any(|a| a == h) { used.push(h) } else { return err(format!("args에 없는 {{{h}}}")); } }
+                    for h in holes(s) { if self.args.iter().any(|a| a == h) { used.push(h.into()) } else { return err(format!("args에 없는 {{{h}}}")); } }
                 }
             }
         }
-        match self.args.iter().find(|a| !used.contains(&a.as_str())) { Some(a) => Err(format!("쓰이지 않는 값: {a}")), None => Ok(()) }
+        match self.args.iter().find(|a| !used.contains(a)) { Some(a) => Err(format!("쓰이지 않는 값: {a}")), None => Ok(()) }
     }
 
     pub fn usage(&self, name: &str) -> String {
@@ -159,15 +167,15 @@ impl Saved {
             }
             out + rest
         };
-        let fill = |k: &str, v: &Value| match v {
-            Value::String(s) => put(k, s).into(),
-            Value::Array(a) => a.iter().map(|v| v.as_str().map_or(v.clone(), |s| put(k, s).into())).collect(),
-            v => v.clone(),
-        };
-        self.steps.iter().map(|m| {
-            let m: Map<String, Value> = m.iter().map(|(k, v)| (k.clone(), fill(k, v))).collect();
-            serde_json::from_value(Value::Object(m)).map_err(|e| e.to_string())
-        }).collect()
+        fn fill(k: &str, v: &Value, put: &dyn Fn(&str, &str) -> String) -> Value {
+            match v {
+                Value::String(s) => put(k, s).into(),
+                Value::Array(a) => a.iter().map(|v| fill(k, v, put)).collect(),
+                Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), fill(k, v, put))).collect()),
+                v => v.clone(),
+            }
+        }
+        self.steps.iter().map(|m| serde_json::from_value(fill("", &Value::Object(m.clone()), &put)).map_err(|e| e.to_string())).collect()
     }
 
     /// 있던 것은 `.bak`으로 남긴다.
@@ -215,7 +223,7 @@ mod tests {
         assert_eq!(v[0].open.as_deref(), Some("https://a.test/?q=%EB%B3%84%2A%22%ED%91%9C%22"));
         assert_eq!(serde_json::to_value(&v[1]).unwrap(), serde_json::json!({ "click": r#"item "별\*\"표\", *""#, "in": r#"별*"표""# }));
         assert_eq!(v[2].text.as_deref(), Some(r#"별*"표": {이름} 그대로*"#));
-        assert_eq!(v[3].wait_for.as_deref(), Some("{이름} 그대로*"));
+        assert_eq!(v[3].wait_for.as_ref().unwrap().all(), ["{이름} 그대로*"]);
         assert_eq!(v[3].unless.as_ref().unwrap().all(), [r##"a "별\*\"표\"""##]);
         assert!(s.fill("시험", &["하나".into()]).unwrap_err().contains("pc 시험 <이름> <글>"));
         assert!(s.fill("시험", &["하나".into(), " ".into()]).unwrap_err().contains("비어"));
@@ -229,6 +237,22 @@ mod tests {
             (&[], r#"[{"key":"enter","type":"a"}]"#, "하나"), (&[], r#"[{"key":"enter","unless":["button \"a\"","e3"]}]"#, "번호 e3"),
         ] { let e = made(args, steps).check().unwrap_err(); assert!(e.contains(why), "{steps}: {e}"); }
         assert!(made(&["글"], r#"[{"click":"button \"전송\""},{"type":"{글}","into":"edit = \"\""}]"#).check().is_ok());
+    }
+
+    #[test]
+    fn looks_inside_repeats() {
+        let s = made(&["이름"], r#"[{"repeat":[{"click":"button \"닫기\"","if":"button \"닫기\""},{"click":"item \"{이름}\"","in":"phone"}],"until":["text \"{이름}님\"","text \"끝\""],"max":3}]"#);
+        s.check().unwrap();
+        let v = s.fill("시험", &["별*".into()]).unwrap();
+        assert_eq!(v[0].until.as_ref().unwrap().all(), [r#"text "별\*님""#, r#"text "끝""#]);
+        assert_eq!(v[0].repeat.as_ref().unwrap()[1].click, Some(crate::proto::Target::Ref(r#"item "별\*""#.into())));
+        assert_eq!(s.places(), ["phone"]);
+        for (steps, why) in [
+            (r#"[{"repeat":[{"click":"p12"}]}]"#, "번호 p12"),
+            (r#"[{"repeat":[{"click":[1,2],"in":"phone"}]}]"#, "좌표"),
+            (r#"[{"repeat":[{"type":"{없음}"}]}]"#, "args에 없는"),
+            (r#"[{"repeat":[]}]"#, "단계가 없음"),
+        ] { let e = made(&[], steps).check().unwrap_err(); assert!(e.contains(why), "{steps}: {e}"); }
     }
 
     #[test]

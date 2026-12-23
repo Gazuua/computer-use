@@ -4,6 +4,7 @@ mod droid;
 mod hand;
 mod photo;
 mod replay;
+mod rounds;
 mod web;
 
 use crate::chrome::Link;
@@ -102,6 +103,8 @@ pub struct Worker {
     cursor: (i32, i32),
     /// 이 단계가 가리키는 것이 나타나기를 기다릴 시간
     patience: Option<Duration>,
+    /// 찾는 동안 이 가운데 하나가 보이면 이 단계는 건너뛴다
+    skip: Vec<Pick>,
     /// 방금 멈춘 동작에 필요한 승인
     wanted: Option<Consent>,
     /// 승인을 기다리는 단계들
@@ -223,7 +226,7 @@ impl Worker {
             lane, pol: s.pol, desk: s.desk, link: s.link, hand: s.hand, web: web::Web::default(), link_phone: s.droid, mob: droid::Mob::default(), phone: s.phone, uia: (lane == Lane::Pc).then(Uia::new).transpose()?, log: s.log, recents: s.recents,
             who: String::new(), me: Mine::default(), others: Each::default(), wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             pics: HashMap::new(), pic_refs: HashMap::new(), taken: vec![], named: None,
-            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, wanted: None, pending: None, granted: None,
+            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, skip: vec![], wanted: None, pending: None, granted: None,
         })
     }
 
@@ -234,7 +237,7 @@ impl Worker {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle(j.req, j.from, j.first)));
             let _ = j.back.send(r.unwrap_or_else(|_| {
                 self.leave_front();
-                (self.granted, self.wanted, self.patience) = (None, None, None);
+                (self.granted, self.wanted, self.patience, self.skip) = (None, None, None, vec![]);
                 (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])
             }));
         }
@@ -420,7 +423,7 @@ impl Worker {
         let mut out = vec![];
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {
-            let verb = match s.verbs()[..] { [v] => Ok(v), [] => Err("할 일이 없는 단계".to_string()), _ => Err("한 단계에는 동작 하나만".into()) };
+            let verb = s.verb();
             let r = verb.clone().and_then(|_| halted()).and_then(|_| self.once(s));
             let v = verb.unwrap_or("?");
             self.record(v, &r);
@@ -776,6 +779,7 @@ impl Worker {
     }
 
     fn step(&mut self, s: &Step) -> R<String> {
+        if s.repeat.is_some() { return self.repeat(s); }
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
         if s.r#as.is_some() && match &s.r#in { Some(t) => self.tab_spec(t)?, None => self.me.web.cur }.is_some() { return Err(photo::NO_AS.into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
@@ -912,13 +916,12 @@ impl Worker {
         if let Some(q) = &s.wait_for {
             let w = match &s.r#in { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
             self.me.cur = Some(w);
-            let (t, q) = (Instant::now(), q.to_lowercase());
+            let (t, wants) = (Instant::now(), replay::wants(q));
             let limit = Duration::from_millis(s.wait.unwrap_or(5000).min(60_000));
-            let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
             loop {
                 halted()?;
                 let v = self.view(w, false)?;
-                let hit = if let Some(p) = &pick { v.shows(p) } else { v.says(&q) || v.els.into_iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(&q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(&q)))) };
+                let hit = wants.iter().any(|(pick, q)| if let Some(p) = pick { v.shows(p) } else { v.says(q) || v.els.iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(q)))) });
                 if hit { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
                 sleep(100);

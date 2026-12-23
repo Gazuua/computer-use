@@ -467,19 +467,12 @@ impl Worker {
             return Ok(format!("t{tab} 앞으로"));
         }
         if let Some(q) = &s.wait_for {
-            let (t, q) = (Instant::now(), q.to_lowercase());
+            let (t, wants) = (Instant::now(), replay::wants(q));
             let limit = Duration::from_millis(s.wait.unwrap_or(8000).min(60_000));
-            let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
             loop {
                 halted()?;
-                if let Some(p) = &pick {
-                    if self.web_read(tab, false).is_ok_and(|v| p.any(&seen(&v.els))) { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
-                    if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
-                    sleep(200);
-                    continue;
-                }
                 // 넘어가는 중에는 읽지 못할 수 있다
-                if self.web_read(tab, false).is_ok_and(|p| p.els.iter().any(|(_, e)| e.line.to_lowercase().contains(&q))) {
+                if self.web_read(tab, false).is_ok_and(|v| wants.iter().any(|(pick, q)| match pick { Some(p) => p.any(&seen(&v.els)), None => v.els.iter().any(|(_, e)| e.line.to_lowercase().contains(q)) })) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
                 }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }

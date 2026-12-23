@@ -76,6 +76,9 @@ impl Lines {
     pub fn all(&self) -> &[String] { match self { Lines::One(s) => std::slice::from_ref(s), Lines::Any(v) => v } }
 }
 
+/// 되풀이할 수 있는 바퀴 수
+const MAX_ROUNDS: u32 = 40;
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Step {
@@ -93,7 +96,23 @@ pub struct Step {
     /// 창이나 탭을 닫는다
     #[serde(skip_serializing_if = "Option::is_none")] pub close: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub wait: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<String>,
+    /// 여럿이면 하나라도
+    #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<Lines>,
+    /// 이 단계들을 되풀이한다. 아래의 each부터 max까지는 여기에만 쓴다
+    #[serde(skip_serializing_if = "Option::is_none")] pub repeat: Option<Vec<Step>>,
+    /// 바퀴마다 이 줄에 맞는 것을 아직 안 누른 것부터 하나씩 누른다. 안 보이면 아래로 밀고, 더 없으면 끝
+    #[serde(skip_serializing_if = "Option::is_none")] pub each: Option<String>,
+    /// each 가운데 옆에 이 줄이 있는 것만
+    #[serde(skip_serializing_if = "Option::is_none")] pub beside: Option<Lines>,
+    /// each 가운데 그것이나 그 옆이 이 줄이면 뺀다
+    #[serde(skip_serializing_if = "Option::is_none")] pub except: Option<Lines>,
+    /// 이 줄이 보이는 화면에서만 누른다. 아니면 돌아오고, 못 돌아오면 멈춘다
+    #[serde(skip_serializing_if = "Option::is_none")] pub on: Option<Lines>,
+    /// 보이면 눌러서 닫을 것
+    #[serde(skip_serializing_if = "Option::is_none")] pub clear: Option<Lines>,
+    /// 이 줄이 보이면 끝
+    #[serde(skip_serializing_if = "Option::is_none")] pub until: Option<Lines>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub max: Option<u32>,
     // 덧붙이는 값
     #[serde(skip_serializing_if = "Option::is_none")] pub to: Option<Target>,
     #[serde(skip_serializing_if = "Option::is_none")] pub text: Option<String>,
@@ -104,6 +123,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub mouse: bool,
     /// 이 줄이 이미 보이면 건너뛴다. 여럿이면 하나라도
     #[serde(skip_serializing_if = "Option::is_none")] pub unless: Option<Lines>,
+    /// 이 줄이 보일 때만 한다
+    #[serde(skip_serializing_if = "Option::is_none")] pub r#if: Option<Lines>,
     /// close와 함께: 이번에 새로 뜬 것일 때만
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub new: bool,
     /// 글자가 안 읽히는 화면에서 그 자리의 모양에 붙일 이름. 다음부터 그 이름으로 보인다
@@ -127,9 +148,27 @@ impl Step {
         add(self.open.is_some(), "open");
         add(self.close.is_some(), "close");
         add(self.wait_for.is_some(), "wait_for");
+        add(self.repeat.is_some(), "repeat");
         // 다른 동작과 같이 쓰면 그것이 나타나기를 기다리는 최대 시간이다
         if self.wait.is_some() && v.is_empty() { v.push("wait"); }
         v
+    }
+
+    /// 할 수 있는 단계인지. 할 수 있으면 그 동작.
+    pub fn verb(&self) -> Result<&'static str, String> {
+        let v = match self.verbs()[..] { [v] => v, [] => return Err("할 일이 없는 단계".into()), _ => return Err("한 단계에는 동작 하나만".into()) };
+        let Some(inner) = &self.repeat else {
+            let only = self.each.is_some() || self.max.is_some() || [&self.beside, &self.except, &self.on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
+            return if only { Err("each beside except on clear until max는 repeat에만 씀".into()) } else { Ok(v) };
+        };
+        if inner.iter().any(|s| s.repeat.is_some()) { return Err("repeat 안에 repeat를 넣을 수 없음".into()); }
+        for (i, s) in inner.iter().enumerate() { s.verb().map_err(|e| format!("repeat의 {}번째: {e}", i + 1))?; }
+        if self.each.is_none() && inner.is_empty() { return Err("되풀이할 단계가 없음".into()); }
+        // 무엇이 있는 화면에서 누를지 모르면 엉뚱한 화면의 같은 글도 누른다
+        if self.each.is_some() && self.on.is_none() { return Err("each에는 on이 필요함: 그 화면에 늘 보이는 줄".into()); }
+        if self.each.is_none() && (self.beside.is_some() || self.except.is_some()) { return Err("beside와 except는 each와 함께 씀".into()); }
+        if self.max.is_some_and(|n| n == 0 || n > MAX_ROUNDS) { return Err(format!("max는 1부터 {MAX_ROUNDS}까지")); }
+        Ok(v)
     }
 }
 
@@ -160,5 +199,21 @@ mod tests {
         assert_eq!(s[4].verbs(), ["click"]);
         assert_eq!(s[5].verbs(), ["wait"]);
         assert!(serde_json::from_str::<Step>(r#"{"clik":"e1"}"#).is_err());
+    }
+
+    #[test]
+    fn repeat_forms() {
+        let ok = |s: &str| serde_json::from_str::<Step>(s).unwrap().verb();
+        assert_eq!(ok(r#"{"repeat":[{"click":"button \"닫기\"","if":"button \"닫기\""}],"until":["text \"a\"","text \"b\""],"max":3}"#), Ok("repeat"));
+        assert_eq!(ok(r#"{"each":"text \"*원\"","on":"text \"a\"","beside":"text \"b\"","repeat":[{"wait":10}]}"#), Ok("repeat"));
+        for (s, why) in [
+            (r#"{"click":"e1","until":"text \"a\""}"#, "repeat에만"),
+            (r#"{"each":"text \"*원\"","repeat":[]}"#, "on이 필요"),
+            (r#"{"repeat":[{"repeat":[{"wait":1}]}]}"#, "repeat 안에"),
+            (r#"{"repeat":[{"wait":1},{"text":"a"}]}"#, "2번째: 할 일이"),
+            (r#"{"repeat":[]}"#, "단계가 없음"),
+            (r#"{"repeat":[{"wait":1}],"max":99}"#, "max는"),
+            (r#"{"repeat":[{"wait":1}],"except":"text \"a\""}"#, "each와 함께"),
+        ] { let e = ok(s).unwrap_err(); assert!(e.contains(why), "{s}: {e}"); }
     }
 }

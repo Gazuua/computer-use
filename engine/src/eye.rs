@@ -272,10 +272,49 @@ impl Pic {
     pub fn same(&self, o: &Pic) -> bool { (self.w, self.h) == (o.w, o.h) && self.px == o.px }
 
     /// 두 사진이 거의 같은지. 움직임이 끝났는지 볼 때 쓴다.
-    pub fn still(&self, o: &Pic) -> bool {
-        if (self.w, self.h) != (o.w, o.h) { return false; }
+    pub fn still(&self, o: &Pic) -> bool { self.moving(o).is_some_and(|m| m.0 < STILL) }
+
+    /// 달라진 칸 수와 그 칸들을 두른 네모. 사진을 가로 90, 세로 180칸으로 본다. 크기가 다르면 None
+    fn moving(&self, o: &Pic) -> Option<(usize, [usize; 4])> {
+        if (self.w, self.h) != (o.w, o.h) { return None; }
         let (a, b) = (self.sized(90, 180), o.sized(90, 180));
-        a.px.iter().zip(&b.px).filter(|(a, b)| a.abs_diff(**b) > 12).count() < 60
+        let mut out = (0, [90, 180, 0, 0]);
+        for (i, _) in a.px.iter().zip(&b.px).enumerate().filter(|(_, (a, b))| a.abs_diff(**b) > 12) {
+            let ((x, y), r) = ((i % 90, i / 90), &mut out.1);
+            *r = [r[0].min(x), r[1].min(y), r[2].max(x + 1), r[3].max(y + 1)];
+            out.0 += 1;
+        }
+        Some(out)
+    }
+
+    /// 그 자리가 다른 사진에서도 그대로인지. 둘레까지 조금 넓혀 본다.
+    pub fn calm(&self, o: &Pic, at: [i32; 4]) -> bool {
+        if (self.w, self.h) != (o.w, o.h) { return false; }
+        let by = self.unit as i32 / 60;
+        let c = |v: i32, m: usize| (v.max(0) as usize).min(m);
+        let b = [c(at[0] - by, self.w), c(at[1] - by, self.h), c(at[2] + by, self.w), c(at[3] + by, self.h)];
+        if b[0] >= b[2] || b[1] >= b[3] { return false; }
+        let off: usize = (b[1]..b[3]).map(|y| (y * self.w + b[0]..y * self.w + b[2]).filter(|i| self.px[*i].abs_diff(o.px[*i]) > 40).count()).sum();
+        off * 100 <= (b[2] - b[0]) * (b[3] - b[1])
+    }
+}
+
+/// 이보다 적은 칸이 달라지면 멎은 것으로 본다
+const STILL: usize = 60;
+
+/// 화면이 멎었는지 잇달아 찍은 사진으로 본다. 한자리에서 계속 움직이는 것(넘어가는 광고, 그림)은 기다려도 멎지 않는다.
+#[derive(Default)]
+pub struct Rest { at: Option<[usize; 4]>, times: u32 }
+
+impl Rest {
+    pub fn see(&mut self, was: &Pic, now: &Pic) -> bool {
+        let Some((n, r)) = now.moving(was) else { *self = Rest::default(); return false };
+        if n < STILL { return true; }
+        let small = (r[2] - r[0]) * (r[3] - r[1]) * 5 < 90 * 180 * 2;
+        let same = self.at.is_some_and(|a| r[0] + 4 >= a[0] && r[1] + 4 >= a[1] && r[2] <= a[2] + 4 && r[3] <= a[3] + 4);
+        self.times = match (small, same) { (true, true) => self.times + 1, (true, false) => 1, _ => 0 };
+        self.at = small.then_some(r);
+        self.times >= 3
     }
 }
 
@@ -471,6 +510,27 @@ mod tests {
         let of = |p: &Pic, x: i32, y: i32| p.scan().unwrap().iter().filter(|t| t.text.is_empty()).find(|t| x >= t.at[0] && x < t.at[2] && y >= t.at[1] && y < t.at[3]).and_then(|t| p.stamp(t.at)).unwrap();
         let (bell, bell2, gift) = (of(&a, 984, 109), of(&b, 984, 109), of(&a, 675, 2195));
         assert!(bell.like(&bell2) > 0.95 && bell.like(&gift) < 0.7, "{} {}", bell.like(&bell2), bell.like(&gift));
+    }
+
+    #[test]
+    fn a_moving_ad_does_not_hold_us_up() {
+        let base = pic("home");
+        // (x, y)부터 가로 w 세로 h를 그 밝기로 칠한 사진
+        let with = |[x, y, w, h]: [usize; 4], v: u8| { let mut p = pic("home"); for r in y..y + h { p.px[r * p.w + x..r * p.w + x + w].fill(v); } p };
+        let ad = [54, 1300, 960, 500];
+        let shots: Vec<Pic> = (0..6).map(|i| with(ad, 40 * i as u8)).collect();
+        let mut rest = Rest::default();
+        assert_eq!((0..4).map(|i| rest.see(&shots[i], &shots[i + 1])).collect::<Vec<_>>(), [false, false, true, true]);
+        assert!(Rest::default().see(&base, &base));
+        // 화면이 통째로 바뀌는 중이면 기다린다
+        let (a, b) = (with([0, 0, 1080, 2316], 10), with([0, 0, 1080, 2316], 200));
+        let mut rest = Rest::default();
+        assert!((0..6).all(|i| if i % 2 == 0 { !rest.see(&a, &b) } else { !rest.see(&b, &a) }));
+        // 움직이는 자리가 옮겨 다녀도 기다린다
+        let mut rest = Rest::default();
+        assert!((0..4).all(|i| !rest.see(&with([54, 100 + i * 500, 900, 300], 0), &with([54, 100 + i * 500, 900, 300], 200))));
+        // 누를 자리만 그대로면 된다
+        assert!(shots[0].calm(&shots[3], [330, 700, 500, 780]) && !shots[0].calm(&shots[3], [200, 1350, 400, 1420]) && !shots[0].still(&shots[3]));
     }
 
     #[test]
