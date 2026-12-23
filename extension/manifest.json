@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "PC 조작",
+  "description": "PC 조작 엔진이 크롬 탭을 읽고 누르게 한다",
+  "version": "0.1.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAhizucIwSv3xn7tKg06A1PiVUt+qDE5+ZMv0UHx0BqfQiXDiwC3efk6+ZjK6K0wIBIvUC5XuW9WDxqLuIkti/YXHelG5SzQySch5WMu+0gSzy9/8QUwfKv8flRGNf4sNlzbubnbXiYwhN55Eg6Hh/thbQdzku6LSemlI0SXVwDhk3BL/22FY/OZ+HCZYH9X2U0YPzsMgfY5UU10K/OOoxIXnqOHbTjFa8HTaVnSy8fF8N/G12RmyYIy6z0x7JkJ3cFhUCxY2XBeIFeDs7nk6K6g+DPSvQm5UFEM/ahm/KY8GgLWKqjMKZcvCgdX5AjrKAP9PtlChFm7cj6jIyFZhFhQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "tabs",
+    "scripting",
+    "webNavigation",
+    "webRequest",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  }
+}

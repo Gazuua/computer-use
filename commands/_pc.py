@@ -1,0 +1,61 @@
+"""엔진에 말 거는 도우미. commands/의 파일이 함께 쓴다.
+
+    from _pc import look, do, tables
+    print(look("t1"))
+    do({"click": "e3"}, {"key": "enter"})
+
+명령 하나가 파일 하나다. 파일 첫 줄의 설명이 `pc` 사용법과 Claude의 도구 설명에 그대로 나온다.
+승인이 필요한 동작에서는 PcError가 나고, 글에 승인 번호가 들어 있다.
+"""
+import io
+import json
+import os
+import time
+
+PIPE = os.environ.get("PC_PIPE", r"\\.\pipe\pc-engine")
+
+
+class PcError(Exception):
+    pass
+
+
+def ask(cmd, **args):
+    line = json.dumps({"cmd": cmd, **args}, ensure_ascii=False).encode() + b"\n"
+    for _ in range(100):
+        try:
+            f = open(PIPE, "r+b", buffering=0)
+            break
+        except FileNotFoundError:
+            raise PcError("엔진이 꺼져 있음") from None
+        except OSError:  # 다른 요청을 받는 중
+            time.sleep(0.02)
+    else:
+        raise PcError("엔진이 바쁨")
+    with f:
+        f.write(line)
+        r = io.BufferedReader(f)
+        head = r.readline()
+        if not head:
+            raise PcError("엔진이 답하지 않음")
+        head = json.loads(head)
+        if not head["ok"]:
+            raise PcError(head["text"])
+        return r.read(head["bytes"]) if head.get("bytes") else head["text"]
+
+
+def look(target=None, find=None, all=False):
+    return ask("look", window=target, find=find, all=all)
+
+
+def do(*steps):
+    return ask("do", steps=list(steps))
+
+
+def shot(target):
+    """PNG 바이트"""
+    return ask("shot", window=target)
+
+
+def tables(target):
+    """크롬 탭의 표. [{"title": 제목, "rows": [[칸, …], …]}, …]"""
+    return json.loads(ask("table", target=target))

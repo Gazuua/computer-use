@@ -1,0 +1,363 @@
+//! Windows UI Automation으로 창의 요소를 읽고 누른다.
+use crate::win::{Hwnd, h};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{POINT, RECT};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Ole::SafeArrayDestroy;
+use windows::Win32::UI::Accessibility::*;
+use windows::core::{BSTR, Interface};
+
+const MAX_NODES: usize = 6000;
+
+pub struct Uia {
+    auto: IUIAutomation,
+    /// 창 전체를 한 번에
+    cache: IUIAutomationCacheRequest,
+    /// 요소 하나씩
+    single: IUIAutomationCacheRequest,
+    walker: IUIAutomationTreeWalker,
+    /// 한 번에 읽기가 실패한 창. 잠시 하나씩 읽는다
+    rough: RefCell<HashMap<Hwnd, Instant>>,
+}
+
+#[derive(Clone)]
+pub struct El {
+    pub el: IUIAutomationElement,
+    pub hwnd: Hwnd,
+    pub rid: Vec<i32>,
+    pub kind: UIA_CONTROLTYPE_ID,
+    pub name: String,
+    pub value: Option<String>,
+    pub rect: RECT,
+    pub enabled: bool,
+    pub offscreen: bool,
+    pub password: bool,
+    pub focused: bool,
+    pub acts: bool,
+    pub toggle: Option<i32>,
+    pub selected: bool,
+    pub expanded: Option<i32>,
+    pub depth: usize,
+    pub parent_name: String,
+    /// 터미널 화면에 보이는 줄
+    pub screen: Option<Vec<String>>,
+}
+
+fn msg(e: windows::core::Error) -> String {
+    match e.code().0 as u32 {
+        0x80040201 => "요소가 사라짐. look을 다시 하세요".into(),
+        0x80131505 => "앱이 응답하지 않음".into(),
+        0x80040200 => "비활성 상태라 누를 수 없음".into(),
+        c => format!("{} (0x{c:08X})", e.message().trim()),
+    }
+}
+
+/// 창을 띄우는 버튼은 누른 뒤 응답이 늦을 수 있다. 눌린 것으로 본다.
+fn timed_out(e: &windows::core::Error) -> bool {
+    e.code().0 as u32 == 0x80131505
+}
+
+impl Uia {
+    pub fn new() -> Result<Uia, String> {
+        unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(msg)?;
+            let auto: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(msg)?;
+            if let Ok(a) = auto.cast::<IUIAutomation2>() {
+                let _ = a.SetConnectionTimeout(3000);
+                let _ = a.SetTransactionTimeout(5000);
+            }
+            let request = |scope| {
+                let c = auto.CreateCacheRequest()?;
+                for p in [
+                    UIA_RuntimeIdPropertyId, UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_BoundingRectanglePropertyId,
+                    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_HasKeyboardFocusPropertyId,
+                    UIA_IsInvokePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
+                    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
+                    UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UIA_SelectionItemIsSelectedPropertyId,
+                    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ClassNamePropertyId, UIA_AutomationIdPropertyId,
+                ] {
+                    c.AddProperty(p)?;
+                }
+                c.SetTreeScope(scope)?;
+                c.SetTreeFilter(&auto.ControlViewCondition()?)?;
+                Ok::<_, windows::core::Error>(c)
+            };
+            let (cache, single) = (request(TreeScope_Subtree).map_err(msg)?, request(TreeScope_Element).map_err(msg)?);
+            let walker = auto.ControlViewWalker().map_err(msg)?;
+            Ok(Uia { auto, cache, single, walker, rough: RefCell::default() })
+        }
+    }
+
+    /// 창 하나의 요소 전부. 보통 프로세스 사이 왕복은 한 번이다.
+    pub fn read(&self, hwnd: Hwnd) -> Result<Vec<El>, String> {
+        if self.rough.borrow().get(&hwnd).is_none_or(|t| t.elapsed() > Duration::from_secs(4)) {
+            match unsafe { self.auto.ElementFromHandleBuildCache(h(hwnd), &self.cache) } {
+                Ok(root) => {
+                    let mut out = vec![];
+                    self.walk(&root, hwnd, 0, "", &mut out);
+                    return Ok(out);
+                }
+                Err(_) => { self.rough.borrow_mut().insert(hwnd, Instant::now()); }
+            }
+        }
+        self.step_through(hwnd)
+    }
+
+    /// 앱이 깨진 트리를 줄 때. 요소마다 왕복하므로 느리다. 순환은 번호로 끊는다.
+    fn step_through(&self, hwnd: Hwnd) -> Result<Vec<El>, String> {
+        let end = Instant::now() + Duration::from_secs(3);
+        let root = unsafe { self.auto.ElementFromHandleBuildCache(h(hwnd), &self.single) }.map_err(msg)?;
+        let (mut out, mut met) = (vec![], HashSet::new());
+        let mut stack = vec![(root, 0, String::new())];
+        while let Some((e, depth, parent)) = stack.pop() {
+            if out.len() >= MAX_NODES || Instant::now() > end { break; }
+            let node = self.node(&e, hwnd, depth, &parent);
+            if depth > 60 || (!node.rid.is_empty() && !met.insert(node.rid.clone())) { continue; }
+            // 형제를 먼저 쌓아야 자식부터 꺼내져 화면 순서가 유지된다
+            if depth > 0 && let Ok(next) = unsafe { self.walker.GetNextSiblingElementBuildCache(&e, &self.single) } {
+                stack.push((next, depth, parent));
+            }
+            if let Ok(kid) = unsafe { self.walker.GetFirstChildElementBuildCache(&e, &self.single) } {
+                stack.push((kid, depth + 1, node.name.clone()));
+            }
+            out.push(node);
+        }
+        Ok(out)
+    }
+
+    fn walk(&self, e: &IUIAutomationElement, hwnd: Hwnd, depth: usize, parent: &str, out: &mut Vec<El>) {
+        if out.len() >= MAX_NODES || depth > 80 { return; }
+        let node = self.node(e, hwnd, depth, parent);
+        let name = node.name.clone();
+        out.push(node);
+        unsafe {
+            // 자식이 없으면 null이 와서 Err가 된다
+            let Ok(kids) = e.GetCachedChildren() else { return };
+            for i in 0..kids.Length().unwrap_or(0) {
+                if let Ok(k) = kids.GetElement(i) { self.walk(&k, hwnd, depth + 1, &name, out); }
+            }
+        }
+    }
+
+    fn node(&self, e: &IUIAutomationElement, hwnd: Hwnd, depth: usize, parent: &str) -> El {
+        unsafe {
+            let flag = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
+            let num = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| i32::try_from(&v).ok());
+            let has_value = flag(UIA_IsValuePatternAvailablePropertyId);
+            let password = e.CachedIsPassword().is_ok_and(|b| b.as_bool());
+            let sel = flag(UIA_IsSelectionItemPatternAvailablePropertyId);
+            let tog = flag(UIA_IsTogglePatternAvailablePropertyId);
+            let exp = flag(UIA_IsExpandCollapsePatternAvailablePropertyId);
+            let word = |b: windows::core::Result<BSTR>| b.map(|b| b.display().to_string()).unwrap_or_default();
+            // Windows Terminal과 예전 콘솔 창
+            let term = word(e.CachedClassName()) == "TermControl" || word(e.CachedAutomationId()) == "Text Area";
+            let offscreen = e.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+            El {
+                el: e.clone(),
+                hwnd,
+                rid: self.runtime_id(e),
+                kind: e.CachedControlType().unwrap_or_default(),
+                name: e.CachedName().map(|b| squeeze(&b.display().to_string(), 120)).unwrap_or_default(),
+                value: (has_value && !password)
+                    .then(|| e.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok())
+                    .flatten()
+                    .and_then(|v| BSTR::try_from(&v).ok())
+                    .map(|b| squeeze(&b.display().to_string(), 120)),
+                rect: e.CachedBoundingRectangle().unwrap_or_default(),
+                enabled: e.CachedIsEnabled().is_ok_and(|b| b.as_bool()),
+                offscreen,
+                password,
+                focused: e.CachedHasKeyboardFocus().is_ok_and(|b| b.as_bool()),
+                acts: sel || tog || exp || flag(UIA_IsInvokePatternAvailablePropertyId),
+                toggle: tog.then(|| num(UIA_ToggleToggleStatePropertyId)).flatten(),
+                selected: sel && flag(UIA_SelectionItemIsSelectedPropertyId),
+                expanded: exp.then(|| num(UIA_ExpandCollapseExpandCollapseStatePropertyId)).flatten(),
+                depth,
+                parent_name: parent.to_string(),
+                screen: (term && !offscreen).then(|| term_lines(e, false)).flatten(),
+            }
+        }
+    }
+
+    fn runtime_id(&self, e: &IUIAutomationElement) -> Vec<i32> {
+        unsafe {
+            let Ok(sa) = e.GetRuntimeId() else { return vec![] };
+            if sa.is_null() { return vec![]; }
+            let mut p = std::ptr::null_mut();
+            let v = match self.auto.IntSafeArrayToNativeArray(sa, &mut p) {
+                Ok(n) if !p.is_null() => {
+                    let v = std::slice::from_raw_parts(p, n as usize).to_vec();
+                    CoTaskMemFree(Some(p as *const _));
+                    v
+                }
+                _ => vec![],
+            };
+            let _ = SafeArrayDestroy(sa);
+            v
+        }
+    }
+
+    /// 지금 글자가 들어갈 칸의 (이름, 비밀번호 칸인지).
+    pub fn focused(&self) -> Option<(String, bool)> {
+        unsafe {
+            let e = self.auto.GetFocusedElement().ok()?;
+            let name = e.CurrentName().map(|b| b.display().to_string()).unwrap_or_default();
+            Some((name, e.CurrentIsPassword().is_ok_and(|b| b.as_bool())))
+        }
+    }
+}
+
+/// 터미널에 찍힌 글. `all`이면 위로 지나간 것까지.
+fn term_lines(e: &IUIAutomationElement, all: bool) -> Option<Vec<String>> {
+    let mut out = vec![];
+    unsafe {
+        let p = e.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+        let mut add = |r: IUIAutomationTextRange| if let Ok(t) = r.GetText(-1) {
+            let t = t.display().to_string();
+            out.extend(t.trim_end_matches(['\r', '\n']).split('\n').map(|l| l.trim_end().to_string()));
+        };
+        if all { add(p.DocumentRange().ok()?); } else {
+            // 줄마다 하나씩 온다
+            let v = p.GetVisibleRanges().ok()?;
+            for i in 0..v.Length().ok()? { if let Ok(r) = v.GetElement(i) { add(r); } }
+        }
+    }
+    while out.last().is_some_and(|l| l.is_empty()) { out.pop(); }
+    Some(out)
+}
+
+pub fn squeeze(s: &str, max: usize) -> String {
+    let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() <= max { t } else { t.chars().take(max).collect::<String>() + "…" }
+}
+
+impl El {
+    pub fn scrollback(&self) -> Option<Vec<String>> { term_lines(&self.el, true) }
+
+    pub fn is_text(&self) -> bool { self.kind == UIA_TextControlTypeId }
+
+    pub fn kind_name(&self) -> &'static str {
+        #[allow(non_upper_case_globals)]
+        match self.kind {
+            UIA_ButtonControlTypeId | UIA_SplitButtonControlTypeId => "button",
+            UIA_EditControlTypeId => "edit",
+            UIA_CheckBoxControlTypeId => "check",
+            UIA_ComboBoxControlTypeId => "combo",
+            UIA_HyperlinkControlTypeId => "link",
+            UIA_ListItemControlTypeId | UIA_DataItemControlTypeId => "item",
+            UIA_MenuItemControlTypeId => "menu",
+            UIA_RadioButtonControlTypeId => "radio",
+            UIA_TabItemControlTypeId => "tab",
+            UIA_TreeItemControlTypeId => "tree",
+            UIA_SliderControlTypeId => "slider",
+            UIA_SpinnerControlTypeId => "spinner",
+            UIA_DocumentControlTypeId => "doc",
+            UIA_TextControlTypeId => "text",
+            UIA_ImageControlTypeId => "image",
+            UIA_HeaderItemControlTypeId => "header",
+            UIA_WindowControlTypeId => "window",
+            _ => "group",
+        }
+    }
+
+    /// 목록에 보여 줄 만한 요소인지.
+    pub fn useful(&self, all: bool) -> bool {
+        if self.depth == 0 { return false; }
+        let empty = self.rect.right <= self.rect.left || self.rect.bottom <= self.rect.top;
+        if !all && (self.offscreen || empty) { return false; }
+        if self.screen.is_some() { return true; }
+        if self.is_text() { return !self.name.is_empty() && self.name != self.parent_name; }
+        match self.kind_name() {
+            "group" | "image" | "window" | "header" => self.acts && !self.name.is_empty(),
+            "edit" | "doc" | "combo" => true,
+            _ => !self.name.is_empty() || self.acts,
+        }
+    }
+
+    /// 번호를 뺀 한 줄. 바뀐 것을 비교할 때도 쓴다.
+    pub fn line(&self) -> String {
+        let mut s = self.kind_name().to_string();
+        if !self.name.is_empty() { s += &format!(" \"{}\"", self.name); }
+        if self.password { s += " [비밀번호]"; }
+        if self.screen.is_some() { s += " [터미널]"; }
+        match &self.value {
+            Some(v) if !v.is_empty() && *v != self.name => s += &format!(" = \"{v}\""),
+            _ => {}
+        }
+        if self.toggle == Some(1) { s += " [켜짐]"; }
+        if self.selected { s += " [선택]"; }
+        if self.expanded == Some(1) { s += " [펼침]"; }
+        if self.focused { s += " [포커스]"; }
+        if !self.enabled { s += " [비활성]"; }
+        s
+    }
+
+    pub fn center(&self) -> Result<(i32, i32), String> {
+        unsafe {
+            if self.el.CurrentIsOffscreen().is_ok_and(|b| b.as_bool())
+                && let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+            {
+                let _ = p.ScrollIntoView();
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            let mut p = POINT::default();
+            if self.el.GetClickablePoint(&mut p).is_ok_and(|b| b.as_bool()) { return Ok((p.x, p.y)); }
+            let r = self.el.CurrentBoundingRectangle().map_err(msg)?;
+            if r.right <= r.left || r.bottom <= r.top { return Err("화면에 보이지 않는 요소".into()); }
+            Ok(((r.left + r.right) / 2, (r.top + r.bottom) / 2))
+        }
+    }
+
+    /// 마우스 없이 누른다. 그런 방법이 없는 요소면 None.
+    pub fn press(&self, open: bool) -> Option<Result<&'static str, String>> {
+        let done = |r: windows::core::Result<()>, how| Some(match r {
+            Err(e) if !timed_out(&e) => Err(msg(e)),
+            _ => Ok(how),
+        });
+        unsafe {
+            let pick = matches!(self.kind_name(), "item" | "tree" | "tab" | "radio") && !open;
+            if pick && let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
+                return done(p.Select(), "선택");
+            }
+            if let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+                return done(p.Invoke(), "누름");
+            }
+            if open { return None; }
+            if let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+                return done(p.Toggle(), "전환");
+            }
+            if let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let open = p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded);
+                return done(if open { p.Collapse() } else { p.Expand() }, if open { "접음" } else { "펼침" });
+            }
+        }
+        None
+    }
+
+    pub fn set(&self, text: &str) -> Result<(), String> {
+        unsafe {
+            let p = self.el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .map_err(|_| "값을 바로 넣을 수 없는 칸. type을 쓰세요".to_string())?;
+            if p.CurrentIsReadOnly().is_ok_and(|b| b.as_bool()) { return Err("읽기 전용 칸".into()); }
+            p.SetValue(&BSTR::from(text)).map_err(msg)
+        }
+    }
+
+    /// 칸에 지금 들어 있는 글 전체.
+    pub fn value_now(&self) -> Option<String> {
+        unsafe {
+            let p = self.el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+            Some(p.CurrentValue().ok()?.display().to_string())
+        }
+    }
+
+    pub fn focus(&self) -> Result<(), String> {
+        unsafe { self.el.SetFocus() }.map_err(msg)
+    }
+
+    pub fn has_focus(&self) -> bool {
+        unsafe { self.el.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool())
+    }
+}

@@ -1,0 +1,111 @@
+//! `pc`와 엔진이 주고받는 형식. 추가 기능과 크롬 확장이 여기에 기대므로 함부로 바꾸지 않는다.
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+pub enum Request {
+    Look { window: Option<String>, #[serde(default)] all: bool, find: Option<String> },
+    Do { steps: Vec<Step> },
+    /// 승인을 기다리는 동작을 한 번 실행한다. `note`는 사용자가 승인하며 한 말.
+    Approve { code: String, note: String },
+    /// 폰의 지문 서명으로 승인한다.
+    Sign { code: String, sig: String },
+    Deny { code: String },
+    /// 그 번호의 일이 끝날 때까지 기다린다.
+    Wait { code: String, secs: u64 },
+    /// 폰에 보낼 상태. `since`와 달라질 때까지 기다린다.
+    Board { since: u64, wait: u64 },
+    /// 크롬 탭 속 요소의 HTML. `up`만큼 바깥 요소를 본다.
+    Html { target: String, up: u32 },
+    /// 크롬 탭 속의 표를 칸 그대로. 답은 [{"title", "rows": [[글]]}] 모양의 JSON.
+    Table { target: String },
+    Shot { window: String, max: Option<u32> },
+    /// 크롬이 켠 pc-bridge가 처음에 한 번 보낸다. 그 뒤로 이 파이프는 크롬 확장과의 연결이 된다.
+    Bridge,
+    /// 고친 확장을 다시 읽게 한다.
+    Reload,
+    Stop,
+    Status,
+}
+
+/// 응답 한 줄(JSON) 뒤에 `bytes` 길이만큼 그림 데이터가 이어진다.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Response {
+    pub ok: bool,
+    pub text: String,
+    #[serde(default)]
+    pub bytes: usize,
+}
+
+/// 요소 번호("e12") 또는 `in` 창의 스크린샷 좌표([x, y]).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Target {
+    Ref(String),
+    At([i32; 2]),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct Step {
+    #[serde(skip_serializing_if = "Option::is_none")] pub click: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub double: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub right: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub hover: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub drag: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub scroll: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub set: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub r#type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub focus: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub open: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub wait: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<String>,
+    // 덧붙이는 값
+    #[serde(skip_serializing_if = "Option::is_none")] pub to: Option<Target>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub into: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub r#in: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub amount: Option<i32>,
+    /// 진짜 마우스·키보드로 한다
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub mouse: bool,
+}
+
+impl Step {
+    pub fn verbs(&self) -> Vec<&'static str> {
+        let mut v = vec![];
+        let mut add = |on: bool, n| if on { v.push(n) };
+        add(self.click.is_some(), "click");
+        add(self.double.is_some(), "double");
+        add(self.right.is_some(), "right");
+        add(self.hover.is_some(), "hover");
+        add(self.drag.is_some(), "drag");
+        add(self.scroll.is_some(), "scroll");
+        add(self.set.is_some(), "set");
+        add(self.r#type.is_some(), "type");
+        add(self.key.is_some(), "key");
+        add(self.focus.is_some(), "focus");
+        add(self.open.is_some(), "open");
+        add(self.wait_for.is_some(), "wait_for");
+        // wait_for와 같이 쓰면 최대 대기 시간이다
+        add(self.wait.is_some() && self.wait_for.is_none(), "wait");
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_forms() {
+        let s: Vec<Step> = serde_json::from_str(
+            r#"[{"click":"e12"},{"click":[10,20],"in":"w1"},{"type":"안녕","into":"e3"},{"wait_for":"완료","wait":900}]"#,
+        ).unwrap();
+        assert_eq!(s[0].verbs(), ["click"]);
+        assert_eq!(s[1].click, Some(Target::At([10, 20])));
+        assert_eq!(s[2].verbs(), ["type"]);
+        assert_eq!(s[3].verbs(), ["wait_for"]);
+        assert!(serde_json::from_str::<Step>(r#"{"clik":"e1"}"#).is_err());
+    }
+}

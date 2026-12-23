@@ -1,0 +1,114 @@
+'use strict';
+// 화면은 앱(pcApp)이 가진 상태를 그리기만 한다. PC 화면에서 온 글은 글로만 넣는다 (innerHTML 은 아이콘에만).
+const ICON = {
+  check: '<path d="m3.5 8.5 3 3 6-7"/>',
+  settings: '<circle cx="8" cy="8" r="2"/><circle cx="8" cy="8" r="4.6"/><path d="M8 1.6v1.8M8 12.6v1.8M1.6 8h1.8M12.6 8h1.8M3.5 3.5l1.2 1.2M11.3 11.3l1.2 1.2M3.5 12.5l1.2-1.2M11.3 4.7l1.2-1.2"/>',
+  right: '<path d="M6 3.5 10.5 8 6 12.5"/>',
+  bell: '<path d="M4 11.2V7.3a4 4 0 0 1 8 0v3.9l1.2 1.3H2.8z"/><path d="M6.6 14h2.8"/>',
+  power: '<path d="M8 2.3v5.5"/><path d="M4.6 4.9a5 5 0 1 0 6.8 0"/>',
+  info: '<circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="5" r=".6" fill="currentColor"/>',
+  link: '<rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 13.5h4M8 11v2.5"/>',
+  finger: '<path d="M4.2 5.2a4.8 4.8 0 0 1 8.6 2.9c0 1.6-.1 2.8-.4 4M3.3 7.6c-.1 1.5-.2 2.4-.7 3.5M5.6 8a2.4 2.4 0 0 1 4.8 0c0 2.3-.2 3.9-.8 5.7M8 8c0 2.4-.4 4.2-1.3 6M5.5 10.2c-.1 1.1-.4 2-.8 2.900"/>',
+};
+const $ = (tag, cls, ...kids) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  for (const k of kids) if (k !== null && k !== undefined && k !== false) e.append(k);
+  return e;
+};
+const icon = (n) => { const t = document.createElement('template'); t.innerHTML = `<svg class="hqi" viewBox="0 0 16 16" aria-hidden="true">${ICON[n]}</svg>`; return t.content.firstChild; };
+const btn = (cls, fn, ...kids) => { const b = $('button', cls, ...kids); b.type = 'button'; b.onclick = fn; return b; };
+
+const LINK = { ok: '연결됨', ts: 'Tailscale 꺼짐', pc: 'PC에 못 닿음', eng: '엔진 꺼짐', wait: '연결 중', off: '꺼짐' };
+const END = { 승인: ['l-run', 'w-run'], 거절: ['l-idle', 'w-idle'], 취소: ['l-idle', 'w-idle'], 만료: ['l-idle', 'w-idle'], '다시 확인': ['l-ask', 'w-ask'], 실패: ['l-bad', 'w-bad'] };
+
+let tab = 'ask', busy = '', timer = 0;
+const read = () => { try { return JSON.parse(pcApp.state()); } catch { return {}; } };
+const clock = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const day = (ms) => { const d = new Date(ms), n = new Date(); return d.toDateString() === n.toDateString() ? clock(ms) : `${d.getMonth() + 1}-${String(d.getDate()).padStart(2, '0')} ${clock(ms)}`; };
+const left = (until) => { const s = Math.max(0, Math.ceil((until - Date.now()) / 1000)); return s >= 60 ? `${Math.floor(s / 60)}분 남음` : `${s}초 남음`; };
+const pair = (d) => `${d.slice(0, 4)} ${d.slice(4)}`;
+
+function toast(text) {
+  const t = document.getElementById('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(timer);
+  timer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+function askCard(o, s) {
+  let b;
+  try { b = JSON.parse(o.body); } catch { return null; }
+  const facts = $('ul', 'facts');
+  for (const f of b.facts) {
+    // 「받는 분: 김철수」 · 「총 결제금액 84,300원」 → 이름과 값
+    const m = f.match(/^(.{1,20}?): (.+)$/) || f.match(/^(\D{1,20}?)\s+([+\-−]?\s?[₩$]?\d[\d,.]*\s?(?:원|KRW|USD)?)$/);
+    facts.append(m ? $('li', '', $('span', 'k', m[1]), $('span', 'v num', m[2])) : $('li', '', $('span', 'v num', f)));
+  }
+  const mine = s.key?.digits && s.key.digits === s.phone, wait = busy === o.code;
+  const t = o.until ? $('span', 't num', left(o.until)) : null;
+  if (t) t.dataset.until = o.until;
+  const no = btn('big no', () => { busy = o.code; pcApp.deny(o.code); draw(); }, '거절');
+  const yes = btn('big main', () => { pcApp.approve(o.code); }, icon('finger'), '승인');
+  no.disabled = yes.disabled = wait;
+  return $('section', 'card', $('div', 'ask-h', $('span', 'lamp l-ask'), $('span', 'w-ask', '승인 대기'), t),
+    $('h2', 'ask-w', b.what), $('p', 'ask-p', b.place), b.facts.length ? facts : null,
+    $('div', 'acts', no, mine ? yes : null));
+}
+
+function issues(s) {
+  const out = [];
+  const line = (lamp, word, sub, end) => $('div', 'warn', $('span', 'lamp ' + lamp), $('span', lamp === 'l-bad' ? 'w-bad' : 'w-ask', word), $('span', 's num', sub), end);
+  if (s.key?.err) out.push(line('l-bad', '화면 잠금 없음', '', btn('btn', () => pcApp.lock(), '설정')));
+  else if (s.key?.digits && s.link === 'ok' && s.phone !== s.key.digits) out.push(line('l-ask', '등록 전', `확인 번호 ${pair(s.key.digits)}`));
+  if (!s.notify) out.push(line('l-ask', '알림 꺼짐', '', btn('btn', () => pcApp.permit(), '켜기')));
+  return out;
+}
+
+function askPage(s) {
+  const out = [], iss = issues(s), rows = s.recent || [];
+  if (iss.length) out.push($('section', 'card', ...iss));
+  out.push((s.open && askCard(s.open, s)) || $('section', 'card', $('div', 'none', $('span', 'lamp l-idle'), '승인할 것 없음')));
+  if (rows.length) {
+    out.push($('section', 'card', $('h3', 'sec', '기록 ', $('i', 'num', String(rows.length))), ...rows.map((r) => {
+      const [l, w] = END[r.end] || END.실패;
+      return $('div', 'row', $('span', 'lamp ' + l), $('span', 'n', r.what), $('span', 'e ' + w, r.end), $('span', 'p', r.place), $('span', 'd num', day(r.at)));
+    })));
+  }
+  return out;
+}
+
+function setPage(s) {
+  const row = (ic, name, val, end, cls = '') => $('div', 'set', icon(ic), $('span', 'n', name), $('span', 'v num ' + cls, val), end);
+  const mine = s.key?.digits && s.key.digits === s.phone;
+  return [$('section', '',
+    row('link', 'PC', LINK[s.link] || '', s.link !== 'ok' && btn('btn', () => pcApp.retry(), '다시')),
+    row('finger', '이 폰', s.key?.err ? '화면 잠금 없음' : mine ? '등록됨' : s.key?.digits ? pair(s.key.digits) : '', null, mine || s.key?.err ? '' : 'code'),
+    row('bell', '알림', s.notify ? '켜짐' : '꺼짐', !s.notify && btn('btn', () => pcApp.permit(), '켜기')),
+    row('power', '배터리 제한', s.battery ? '없음' : '있음', !s.battery && btn('btn', () => pcApp.battery(), '풀기')),
+    row('info', '버전', s.version || '', s.app > s.code && btn('btn', () => pcApp.update(), '받기')))];
+}
+
+function draw() {
+  const s = read(), root = document.getElementById('app');
+  document.documentElement.dataset.theme = s.dark ? 'dark' : 'light';
+  document.documentElement.style.setProperty('--fs-k', s.scale || 1);
+  if (busy && s.open?.code !== busy) busy = '';
+  const old = root.querySelector('.ph-body'), top = old && old.dataset.tab === tab ? old.scrollTop : 0;
+  const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : setPage(s)));
+  body.dataset.tab = tab;
+  const good = s.link === 'ok', link = $('span', 'link' + (good || s.link === 'wait' ? '' : ' bad'), $('span', 'lamp ' + (good ? 'l-run' : s.link === 'wait' ? 'l-idle' : 'l-bad')), good ? null : LINK[s.link]);
+  link.setAttribute('aria-label', LINK[s.link] || '');
+  const nav = (id, ic, name, n) => { const b = btn(tab === id ? 'on' : '', () => { tab = id; draw(); }, icon(ic), name, n ? $('span', 'ph-badge num', String(n)) : null); if (tab === id) b.setAttribute('aria-current', 'page'); return b; };
+  root.replaceChildren($('header', 'ph-top', $('h1', 'ph-title', tab === 'ask' ? '승인' : '설정'), link), body,
+    $('nav', 'ph-tabs', nav('ask', 'check', '승인', s.open ? 1 : 0), nav('set', 'settings', '설정', 0)));
+  body.scrollTop = top;
+}
+
+window.pcChanged = draw;
+window.pcToast = (t) => { busy = ''; toast(t); draw(); };
+window.pcAsk = () => { tab = 'ask'; draw(); };
+window.pcBack = () => { if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
+setInterval(() => { for (const t of document.querySelectorAll('[data-until]')) { t.textContent = left(+t.dataset.until); if (+t.dataset.until <= Date.now()) draw(); } }, 1000);
+draw();

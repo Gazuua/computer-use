@@ -1,0 +1,243 @@
+//! 창 찾기와 앞으로 가져오기. 지정한 창에만 입력이 가도록 확인한다.
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::*;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::System::Diagnostics::ToolHelp::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::BOOL;
+
+pub type Hwnd = isize;
+pub type Procs = HashMap<u32, String>;
+
+pub fn h(w: Hwnd) -> HWND {
+    HWND(w as *mut _)
+}
+
+/// 프로세스 목록의 이름만 본다. 프로세스를 열지 않는다.
+pub fn processes() -> Procs {
+    let mut out = HashMap::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut e).is_ok();
+        while ok {
+            let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            out.insert(e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n]));
+            ok = Process32NextW(snap, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+pub fn pid_of(w: Hwnd) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h(w), Some(&mut pid)) };
+    pid
+}
+
+/// 엔진 자신의 창(승인 창)은 조작 대상이 아니다.
+fn own(w: Hwnd) -> bool {
+    let pid = pid_of(w);
+    pid == 0 || pid == std::process::id()
+}
+
+#[derive(Debug, Clone)]
+pub struct Win {
+    pub hwnd: Hwnd,
+    pub pid: u32,
+    pub app: String,
+    pub title: String,
+    pub minimized: bool,
+    pub front: bool,
+}
+
+extern "system" fn collect(w: HWND, l: LPARAM) -> BOOL {
+    unsafe { (*(l.0 as *mut Vec<Hwnd>)).push(w.0 as Hwnd) };
+    true.into()
+}
+
+pub fn title(w: Hwnd) -> String {
+    let mut b = [0u16; 512];
+    let n = unsafe { GetWindowTextW(h(w), &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
+fn cloaked(w: Hwnd) -> bool {
+    let mut v = 0u32;
+    unsafe {
+        DwmGetWindowAttribute(h(w), DWMWA_CLOAKED, &mut v as *mut _ as *mut _, 4).is_ok() && v != 0
+    }
+}
+
+pub fn rect(w: Hwnd) -> RECT {
+    let mut r = RECT::default();
+    let _ = unsafe { GetWindowRect(h(w), &mut r) };
+    r
+}
+
+fn shown(w: Hwnd) -> bool {
+    !cloaked(w) && unsafe { IsWindowVisible(h(w)) }.as_bool()
+}
+
+pub fn info(w: Hwnd, procs: &Procs, front: Hwnd) -> Option<Win> {
+    if own(w) || !shown(w) { return None; }
+    let t = title(w);
+    if t.is_empty() || t == "Program Manager" { return None; }
+    let pid = pid_of(w);
+    let app = procs.get(&pid)?.trim_end_matches(".exe").to_string();
+    let min = unsafe { IsIconic(h(w)).as_bool() };
+    let r = rect(w);
+    if !min && (r.right - r.left < 2 || r.bottom - r.top < 2) { return None; }
+    Some(Win { hwnd: w, pid, app, title: t, minimized: min, front: w == front })
+}
+
+/// 창 번호만. 제목은 읽지 않는다.
+pub fn all() -> Vec<Hwnd> {
+    let mut v: Vec<Hwnd> = vec![];
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut v as *mut _ as isize)) };
+    v
+}
+
+/// 엔진이 띄운 승인 창이 떠 있는지. 엔진은 자기 창을 목록에 넣지 않아 스스로 누를 수 없다.
+pub fn own_shown() -> bool {
+    all().into_iter().any(|w| pid_of(w) == std::process::id() && shown(w))
+}
+
+/// 창을 1픽셀 옮겼다 되돌린다. 크롬이 보이는지를 다시 따져 보게 한다.
+pub fn nudge(w: Hwnd) {
+    let mut r = RECT::default();
+    if unsafe { GetWindowRect(h(w), &mut r) }.is_err() { return; }
+    for x in [r.left + 1, r.left] {
+        let _ = unsafe { SetWindowPos(h(w), None, x, r.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+        std::thread::sleep(Duration::from_millis(40));
+    }
+}
+
+fn class(w: Hwnd) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h(w), &mut b) }.max(0) as usize;
+    String::from_utf16_lossy(&b[..n])
+}
+
+/// Windows Terminal이나 예전 콘솔 창인지.
+pub fn is_terminal(w: Hwnd) -> bool {
+    matches!(class(w).as_str(), "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass")
+}
+
+/// 크롬 창에서 `width`×`height` 크기의 웹 페이지가 그려지는 자리.
+pub fn web_view(w: Hwnd, width: i32, height: i32) -> Option<RECT> {
+    let fits = |r: &RECT| (r.right - r.left - width).abs() <= 4 && (r.bottom - r.top - height).abs() <= 4;
+    let mut v: Vec<Hwnd> = vec![];
+    let _ = unsafe { EnumChildWindows(Some(h(w)), Some(collect), LPARAM(&mut v as *mut _ as isize)) };
+    let inner = v.into_iter().filter(|c| {
+        class(*c) == "Chrome_RenderWidgetHostHWND" && unsafe { IsWindowVisible(h(*c)) }.as_bool()
+    }).map(|c| {
+        // rect()는 창 테두리를 빼는 값이라 안쪽 창에는 쓰지 않는다
+        let mut r = RECT::default();
+        let _ = unsafe { GetWindowRect(h(c), &mut r) };
+        r
+    }).find(fits);
+    if inner.is_some() { return inner; }
+    // 새로 연 탭에는 안쪽 창이 없기도 하다. 폭이 창과 같으면 옆 패널이 없는 것이니 페이지는 창 아래쪽에 붙어 있다
+    let (mut c, mut at) = (RECT::default(), POINT::default());
+    unsafe { GetClientRect(h(w), &mut c).ok()?; ClientToScreen(h(w), &mut at).ok().ok()?; }
+    let top = c.bottom - height;
+    // 위쪽 줄(탭·주소·북마크)이라기에 너무 높으면 아래에 개발자 도구가 있는 것이다
+    let bar = 260 * unsafe { GetDpiForWindow(h(w)) }.max(96) as i32 / 96;
+    ((c.right - width).abs() <= 4 && (0..=bar).contains(&top)).then(|| RECT { left: at.x, top: at.y + top, right: at.x + width, bottom: at.y + c.bottom })
+}
+
+/// 열린 창 목록. 위에 있는 창부터.
+pub fn list() -> Vec<Win> {
+    let (procs, front) = (processes(), foreground());
+    all().into_iter().filter_map(|w| info(w, &procs, front)).collect()
+}
+
+/// 앱 이름으로 먼저 찾는다. 이때 다른 앱의 창은 제목도 읽지 않는다. 없으면 제목으로 찾는다.
+pub fn find(spec: &str) -> Option<Win> {
+    let (procs, front, q) = (processes(), foreground(), spec.to_lowercase());
+    let pick = |v: Vec<Win>| v.iter().find(|w| w.front).or_else(|| v.iter().find(|w| !w.minimized)).or(v.first()).cloned();
+    let by_app = all().into_iter()
+        .filter(|w| procs.get(&pid_of(*w)).is_some_and(|n| n.to_lowercase().contains(&q)))
+        .filter_map(|w| info(w, &procs, front)).collect();
+    pick(by_app).or_else(|| pick(list().into_iter().filter(|w| w.title.to_lowercase().contains(&q)).collect()))
+}
+
+/// 메뉴·콤보 목록처럼 제목 없이 위에 뜬 같은 앱의 창.
+pub fn popups(target: Hwnd) -> Vec<Hwnd> {
+    let pid = pid_of(target);
+    let mut out = vec![];
+    let mut cur = unsafe { GetWindow(h(target), GW_HWNDPREV) };
+    while let Ok(w) = cur {
+        if w.is_invalid() || out.len() > 8 { break; }
+        let id = w.0 as Hwnd;
+        if pid_of(id) == pid && shown(id) && title(id).is_empty() {
+            let r = rect(id);
+            if r.right - r.left > 8 && r.bottom - r.top > 8 { out.push(id); }
+        }
+        cur = unsafe { GetWindow(w, GW_HWNDPREV) };
+    }
+    out
+}
+
+pub fn foreground() -> Hwnd {
+    unsafe { GetForegroundWindow().0 as Hwnd }
+}
+
+/// 지금 키보드 입력을 받을 창이 `pid`의 것인지.
+pub fn check_front(pid: u32) -> Result<(), String> {
+    let f = foreground();
+    if f != 0 && pid_of(f) == pid { return Ok(()); }
+    Err("대상 창이 앞에 있지 않아 입력을 보내지 않음".into())
+}
+
+pub fn activate(w: Hwnd) -> Result<(), String> {
+    if own(w) { return Err("창이 닫혔음".into()); }
+    let pid = pid_of(w);
+    let min = unsafe { IsIconic(h(w)).as_bool() };
+    if foreground() == w && !min { return Ok(()); }
+    if min { let _ = unsafe { ShowWindow(h(w), SW_RESTORE) }; }
+    for retry in [false, true] {
+        if retry { crate::input::nudge(); }
+        let _ = unsafe { SetForegroundWindow(h(w)) };
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(400) {
+            let f = foreground();
+            if f != 0 && (f == w || pid_of(f) == pid) {
+                std::thread::sleep(Duration::from_millis(if min { 200 } else { 30 }));
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+    Err(format!("창을 앞으로 가져오지 못함: {}", title(w)))
+}
+
+/// 앞에 온 창이 키보드를 받을 준비가 됐는지. 창이 앞에 와도 초점은 조금 늦게 옮겨 간다.
+pub fn has_keyboard(w: Hwnd) -> bool {
+    let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(h(w), None), &mut g) }.is_ok() && !g.hwndFocus.is_invalid()
+}
+
+/// 클릭할 자리에 정말 그 창이 있는지. 다른 창이 덮고 있으면 거절한다.
+pub fn guard_point(target: Hwnd, x: i32, y: i32) -> Result<(), String> {
+    let hit = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+    if own(target) { return Err("창이 닫혔음".into()); }
+    if !hit(rect(target)) { return Err(format!("({x}, {y})는 창 밖")); }
+    let pid = pid_of(target);
+    let mut cur = unsafe { GetWindow(h(target), GW_HWNDPREV) };
+    while let Ok(w) = cur {
+        if w.is_invalid() { break; }
+        let id = w.0 as Hwnd;
+        let ex = unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32;
+        if pid_of(id) != pid && ex & WS_EX_TRANSPARENT.0 == 0 && shown(id) && hit(rect(id)) {
+            return Err("다른 창이 그 자리를 덮고 있어 클릭하지 않음".into());
+        }
+        cur = unsafe { GetWindow(w, GW_HWNDPREV) };
+    }
+    Ok(())
+}

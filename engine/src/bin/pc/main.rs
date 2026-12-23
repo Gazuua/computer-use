@@ -1,0 +1,119 @@
+//! 엔진에 일을 시키는 명령줄. `pc mcp`로 켜면 같은 일을 MCP로 받는다. 모르는 이름은 `commands/`에서 찾는다.
+mod cmds;
+mod mcp;
+
+use pc_engine::proto::{Request, Response};
+use std::io::{BufRead, BufReader, Read, Write};
+
+const HELP: &str = "\
+pc look                      열린 창과 크롬 탭 목록
+pc look <창> [--find 글자] [--all]
+pc do '<단계 JSON 배열>'      '-'를 주면 표준 입력에서 읽음
+pc approve <번호> \"사용자가 한 말\"   승인을 기다리는 동작을 한 번 실행
+pc wait <번호>               폰에서 승인할 때까지 기다렸다가 결과를 받음
+pc shot <창> [파일.png]
+pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
+pc reload                    고친 크롬 확장을 다시 읽음
+pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
+pc stop                      정지. 정지 단축키로만 풀림
+pc status
+
+<창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부.
+단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
+      focus open wait wait_for / 좌표를 쓸 때는 in
+탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
+    key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 탭을 앞에 두고 진짜 마우스·키보드로
+    예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
+예: pc do '[{\"focus\":\"notepad\"},{\"type\":\"안녕\"},{\"key\":\"ctrl+s\"}]'";
+
+fn fail(m: impl std::fmt::Display) -> ! {
+    eprintln!("{m}");
+    std::process::exit(1)
+}
+
+fn connect() -> Result<std::fs::File, String> {
+    let name = std::env::var("PC_PIPE").unwrap_or(pc_engine::PIPE.into());
+    for _ in 0..100 {
+        match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(f) => return Ok(f),
+            Err(e) if e.raw_os_error() == Some(231) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) if e.raw_os_error() == Some(2) => return Err("엔진이 꺼져 있음".into()),
+            Err(e) => return Err(format!("엔진에 연결 못 함: {e}")),
+        }
+    }
+    Err("엔진이 바쁨".into())
+}
+
+/// 엔진에 한 번 묻고 답을 받는다. 그림이 있으면 뒤에 따라온다.
+fn send(req: &Request) -> Result<(Response, Vec<u8>), String> {
+    let mut f = connect()?;
+    let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    f.write_all(&line).map_err(|e| e.to_string())?;
+    let mut r = BufReader::new(f);
+    let mut head = String::new();
+    if r.read_line(&mut head).is_err() || head.is_empty() { return Err("엔진이 답하지 않음".into()); }
+    let res: Response = serde_json::from_str(&head).map_err(|e| format!("답을 읽을 수 없음: {e}"))?;
+    let mut b = vec![0; res.bytes];
+    r.read_exact(&mut b).map_err(|e| format!("그림을 받지 못함: {e}"))?;
+    Ok((res, b))
+}
+
+fn main() {
+    if std::env::args().nth(1).as_deref() == Some("mcp") { return mcp::serve(); }
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(r) = a.first().and_then(|n| cmds::run(n, &a[1..])) { std::process::exit(r.unwrap_or_else(|e| fail(e)) as i32) }
+    let mut take = |flag: &str, value: bool| -> Option<String> {
+        let i = a.iter().position(|x| x == flag)?;
+        a.remove(i);
+        if value { if i < a.len() { Some(a.remove(i)) } else { fail(format!("{flag} 뒤에 값이 필요함")) } } else { Some(String::new()) }
+    };
+    let (find, all) = (take("--find", true), take("--all", false).is_some());
+    let get = |i: usize| a.get(i).cloned();
+    let mut file = None;
+    let req = match a.first().map(String::as_str) {
+        Some("look") => Request::Look { window: get(1), all, find },
+        Some("do") => {
+            let mut src = get(1).unwrap_or("-".into());
+            if src == "-" {
+                src.clear();
+                if let Err(e) = std::io::stdin().read_to_string(&mut src) { fail(e) }
+            }
+            match serde_json::from_str(src.trim_start_matches('\u{feff}')) {
+                Ok(steps) => Request::Do { steps },
+                Err(e) => fail(format!("단계 형식 오류: {e}")),
+            }
+        }
+        Some("shot") => {
+            file = Some(get(2).unwrap_or("shot.png".into()));
+            Request::Shot { window: get(1).unwrap_or_else(|| fail("어느 창인지 적으세요")), max: None }
+        }
+        Some("approve") => Request::Approve {
+            code: get(1).unwrap_or_else(|| fail("승인 번호가 필요함")),
+            note: a.get(2..).unwrap_or_default().join(" "),
+        },
+        Some("wait") => Request::Wait {
+            code: get(1).unwrap_or_else(|| fail("승인 번호가 필요함")),
+            secs: get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        },
+        Some("html") => Request::Html { target: get(1).unwrap_or_else(|| fail("요소 번호가 필요함")), up: get(2).and_then(|s| s.parse().ok()).unwrap_or(0) },
+        Some("reload") => Request::Reload,
+        Some("stop") => Request::Stop,
+        Some("status") => Request::Status,
+        x => {
+            if let Some(x) = x.filter(|x| !x.contains("help") && *x != "-h") { fail(format!("모르는 명령: {x}. pc 만 치면 사용법")) }
+            println!("{HELP}");
+            let more = cmds::list();
+            if !more.is_empty() { println!("\n추가 기능 ({})", cmds::dir().unwrap_or_default().display()); }
+            for (n, about) in more { println!("pc {n:<10} {about}"); }
+            return;
+        }
+    };
+    let (res, png) = send(&req).unwrap_or_else(|e| fail(e));
+    if let Some(path) = file.filter(|_| res.ok) {
+        if let Err(e) = std::fs::write(&path, &png) { fail(format!("저장 실패: {e}")) }
+        println!("{} -> {path}", res.text);
+        return;
+    }
+    if res.ok { println!("{}", res.text) } else { fail(res.text) }
+}

@@ -1,0 +1,166 @@
+/* 원본: hyper_hq apps/web/app/src/shared/base/tokens.css · main d4ba662f (2026-12-22 · 디자인 v4) · 복사본 — 고칠 때는 hyper_hq 원본과 맞춘다 (DESIGN.md 1절) · 이 프로젝트의 색은 tone.css 가 덮는다 */
+/* 토큰 (디자인 시스템 v3 「정돈된 종이」 · design-system.md 2장 · 3장 · 6장) — 색은 라이트(:root) · 다크(아래) 두 벌 · 크기는 한 벌 (폰은 html.is-phone 에서 값만 바꿈) */
+:root {
+  color-scheme: light;
+  /* 면: 바탕을 한 단계 내려 흰 카드가 뜬다 (카드/바탕 1.13) · 사이드바는 바탕과 같은 면 */
+  --bg: #f3f1ec;
+  --paper: #ffffff;
+  --float: #ffffff; /* 떠 있는 것(창 · 팝업 · ⋯ 메뉴 · 시트) 바탕 — 다크에서 한 단계 밝게 */
+  --knob: #ffffff; /* 세그먼트 고른 칸 — 다크에서 트랙(--sel 을 덧칠한 카드)보다 밝아야 떠 보인다 */
+  --side: #f3f1ec;
+  --s2: #f7f6f2;
+  --s3: #efede8;
+  --tag: #f0ede7; /* 속성 태그 바탕 (.tag · 테두리 없음) */
+  --hover: rgba(70, 58, 36, 0.05); /* 올림 덧칠 — 바탕 · 카드 · 창 어느 면 위에서나 같은 방향 */
+  --sel: rgba(70, 58, 36, 0.09); /* 고름 덧칠 · 세그먼트 바탕 */
+  /* 선: 줄 사이 · 카드 가장자리 · 입력 테두리 */
+  --rule: #e8e5de;
+  --edge: #dcd8cf;
+  --rule2: #d2cec4;
+  /* 글자 (--ink4 는 글자 아님: 선 · 아이콘 · 꺾쇠 · 비활성) */
+  --ink: #1c1b19;
+  --ink2: #4f4d47;
+  --ink3: #66635c;
+  --ink4: #8b887f;
+  --pen: #a9532e;
+  --pen-soft: #f8ede6;
+  --tail: #a9532e; /* CI 마크 꼬리 — 색을 바꿔도(tint.css) 주황 그대로 */
+  --neg: #2f62a3;
+  --neg-soft: #e8eff8;
+  --red: #a01c36;
+  --red-soft: #fbe8eb;
+  --green: #2b7349;
+  --green-soft: #e3f0e7;
+  --marker: #f3e3a0;
+  --pri: #1f1e1c;
+  --pri-fg: #ffffff;
+  --on-accent: #ffffff;
+  --tip-bg: #1f1e1c;
+  --tip-fg: #ffffff;
+  --toast-act: #f2c4a8;
+  --ch-bal: #5c5952;
+  --ch-inc: #1a9a72;
+  --ch-exp: #c0841c;
+  --ch-est: #f8f3e0;
+  --dim: rgba(31, 30, 28, 0.32);
+  --scrim: rgba(31, 30, 28, 0.18);
+  --sh-pop: 0 12px 32px rgba(31, 30, 28, 0.12), 0 2px 6px rgba(31, 30, 28, 0.06);
+  --sh-knob: 0 1px 2px rgba(31, 30, 28, 0.14);
+  --map-ink: #3a3935; /* 지도 위 글자 · 덮개: 지도 타일이 늘 밝아 테마와 상관없음 */
+  --map-veil: rgba(252, 252, 249, 0.85);
+  --r-s: 6px;
+  --r: 8px;
+  --r-l: 12px;
+  --r-xl: 16px;
+  /* 글자 단계 (3장): 화면 CSS 는 글자 크기를 숫자로 쓰지 않고 이 여덟으로. 굵기는 400 · 500 · 600 · 700 */
+  --fs-display: 30px; /* 큰 단독 금액 · 600 */
+  --fs-title: 24px; /* 화면 제목 700 · 요약 카드 금액 600 */
+  --fs-heading: 17px; /* 카드 · 위젯 제목 · 편집 창 제목 칸 · 600 */
+  --fs-subhead: 16px; /* 묶음 머리 (.sub-h · .sec) · 700 */
+  --fs-body: 15px; /* 본문 · 줄 제목(600) */
+  --fs-compact: 14px; /* 표 칸 · 단추 · 입력 · 사이드바 · 탭 · ⋯ 메뉴 줄 */
+  --fs-small: 13px; /* 보조 · 날짜 · 표 머리 · 태그 · D-day · 툴팁 · .aux */
+  --fs-micro: 12.5px; /* 다섯 곳만: 그래프 눈금 · 달력 날짜 숫자 · 배지 · 폰 아래 탭 · 지도 저작권 */
+  --lh-tight: 1.2;
+  --lh-head: 1.35;
+  --lh-body: 1.55;
+  --ls-big: -0.02em; /* 20px 이상 글자만 */
+  /* 간격 (6장): 이 열 값만 쓴다 */
+  --sp-1: 2px;
+  --sp-2: 4px;
+  --sp-3: 6px;
+  --sp-4: 8px;
+  --sp-5: 12px;
+  --sp-6: 16px;
+  --sp-7: 20px;
+  --sp-8: 24px;
+  --sp-9: 32px;
+  --sp-10: 48px;
+  /* 컨트롤 높이 · 줄 높이 */
+  --h-xs: 24px;
+  --h-sm: 32px; /* 작은 단추 · 세그먼트 · 칩 · 아이콘 단추 */
+  --h-md: 36px; /* 단추 · 입력 · 탭 */
+  --h-lg: 40px;
+  --row-dense: 32px; /* 촘촘한 격자 (가계부 연간 · 통계) */
+  --row: 40px; /* 훑는 표 · 일정 목록 */
+  --row-2: 48px;
+  --row-l: 56px; /* 읽는 목록 (노트) */
+  /* 카드 · 폭 · 붙는 높이 */
+  --pad-card-y: 16px;
+  --pad-card-x: 20px; /* 줄 글자의 왼쪽 끝 = 카드 제목과 같은 선 */
+  --gap-card: 12px; /* 카드 사이 (위아래 · 옆 · 화면 CSS 도 이 값으로) */
+  --content-max: 1440px; /* 종이 한 장 안의 카드(표) 최대 폭 — 창을 가득 열어도 이름과 숫자가 양 끝으로 벌어지지 않게 (panes.css 「한 장」) */
+  --content-max-wide: 1800px; /* PC 본문(종이) 최대 폭 */
+  --content-read: 920px; /* 읽는 화면(노트 · 생활 · 작업 · 변경 기록 · 장소 · 정리함)의 카드 · 화면 머리 폭 */
+  --ph-h: 49px; /* 화면 머리 높이 (48 + 아래 선 1) — PC 는 위에 붙는다 · 화면 안에서 붙는 칸은 그 아래 (frame.css --stick-top) · v3 에서 위 줄(--top-h)은 없앰 */
+  --num: Pretendard, -apple-system, "Malgun Gothic", sans-serif;
+  /* 폰 앱은 화면 끝까지 그린다 — 상태 표시줄 · 아래 막대 · 노치가 차지하는 폭 (디자인 6.9 · PC 는 0).
+   * --safe-area-inset-* = Capacitor 가 넣어 주는 값 · 없으면 env() */
+  --sa-t: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
+  --sa-r: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
+  --sa-b: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
+  --sa-l: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+}
+/* 다크 (디자인 2장 · 6.8): 같은 토큰 이름에 다크 값 — 높이는 밝기로 (바탕 < 카드 < 떠 있는 것) · 올림 · 고름은 밝은 덧칠 */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #1a1917;
+  --paper: #262522;
+  --float: #302e2b;
+  --knob: #4c4a44;
+  --side: #1a1917;
+  --s2: #2c2b28;
+  --s3: #36342f;
+  --tag: #33312d;
+  --hover: rgba(255, 248, 235, 0.05);
+  --sel: rgba(255, 248, 235, 0.08);
+  --rule: #34322e;
+  --edge: #3b3935;
+  --rule2: #4c4a44;
+  --ink: #edece7;
+  --ink2: #c6c4bc;
+  --ink3: #adaba3;
+  --ink4: #827f77;
+  --pen: #e2895c;
+  --pen-soft: #3c2a20;
+  --tail: #e2895c;
+  --neg: #86aee6;
+  --neg-soft: #22303f;
+  --red: #ff94a0;
+  --red-soft: #3e2328;
+  --green: #55b07f;
+  --green-soft: #1e3226;
+  --marker: #6b5a22;
+  --pri: #4a4742; /* 주 단추 = 짙은 바탕 그대로 · 흰 블록 없음 (v3) */
+  --pri-fg: #f6f5f0;
+  --on-accent: #1c1b19;
+  --tip-bg: #45433f;
+  --tip-fg: #f4f3ee;
+  --toast-act: #f2b28f;
+  --ch-bal: #c4c1b8;
+  --ch-inc: #4cc49b;
+  --ch-exp: #e8b553;
+  --ch-est: #35311e;
+  --dim: rgba(0, 0, 0, 0.5);
+  --scrim: rgba(0, 0, 0, 0.35);
+  --sh-pop: 0 12px 32px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --sh-knob: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
+/* 폰 (apps/mobile · shell.ts setShell('phone') 가 html 에 is-phone): 같은 토큰에 폰 값 — 폰 CSS 에 크기를 따로 쓰지 않는다 (3장 · 6장) */
+html.is-phone {
+  /* 글자 × --fs-k = 폰 설정의 글자 크기 (2026-12-07 · apps/mobile/src/net.ts startFontScale · 08-mobile.md): 네이티브가 WebView 글자 확대(textZoom)를 100 으로 끄고 그 배율을 여기에 곱한다.
+   * WebView 확대는 그린 뒤 글자만 키워 화면 규칙(@container em 문턱 · 칸 폭)이 모른 채였다 → 실기기(115%)에서 꺾쇠가 카드 밖. 이렇게 하면 tools/qa-frame.js fontScale 흉내와 실기기가 같다 */
+  --fs-display: calc(26px * var(--fs-k, 1));
+  --fs-title: calc(22px * var(--fs-k, 1));
+  --fs-heading: calc(17px * var(--fs-k, 1));
+  --fs-subhead: calc(17px * var(--fs-k, 1));
+  --fs-body: calc(16px * var(--fs-k, 1));
+  --fs-compact: calc(15px * var(--fs-k, 1));
+  --fs-small: calc(13.5px * var(--fs-k, 1));
+  --fs-micro: calc(12.5px * var(--fs-k, 1));
+  --h-sm: 36px;
+  --h-md: 40px;
+  --h-lg: 44px;
+  --pad-card-y: 14px;
+  --pad-card-x: 16px;
+}

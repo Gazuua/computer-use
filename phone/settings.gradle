@@ -1,0 +1,10 @@
+// PC 승인 폰 앱. 라이브러리 없이 안드로이드 기본 기능만 쓴다 (받는 것은 빌드 도구 AGP 뿐)
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'pc-approve-android'
+include ':app'

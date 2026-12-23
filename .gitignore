@@ -1,0 +1,20 @@
+# 이 PC만
+CLAUDE.local.md
+.claude/settings.local.json
+
+# 빌드 결과
+target/
+build/
+.gradle/
+local.properties
+__pycache__/
+
+# 서명 열쇠 · 앱 · 기록
+*.jks
+*.keystore
+*.apk
+*.log
+
+# 내려받은 표
+*.xlsx
+*.csv

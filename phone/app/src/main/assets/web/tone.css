@@ -1,0 +1,60 @@
+/* 이 프로젝트의 색 (디자인 v4 · 2026-12-23 · DESIGN 2.2) — hyper_hq 의 「색」(shared/base/tint.css)과 같은 방식: 같은 토큰 이름에 다른 값만 · 크기 토큰은 두지 않는다
+ * 면 · 선 · 글자는 무채색 (전의 「종이」는 누런 기가 돌았다) · 강조색(--pen 주황)과 빨강 · 초록은 원본 그대로 — 색이 보이면 볼 일이 있다 (DESIGN 7)
+ * 다크는 카드 테두리(--edge)가 카드와 같은 색 — 면은 밝기로만 가른다 · 값은 test/tone.test.js 가 계산으로 견준다 (글자 4.5:1 · 막대 · 점 3:1)
+ * 같은 값을 쓰는 곳: android/…/colors.xml · bin/tray/Card.cs · Menu.cs (test/tone.test.js) */
+:root {
+  --bg: #f2f2f4;
+  --paper: #ffffff;
+  --float: #ffffff;
+  --knob: #ffffff;
+  --side: #f2f2f4;
+  --s2: #f8f8fa;
+  --s3: #e9e9ec;
+  --tag: #ededf0;
+  --hover: rgba(24, 24, 38, 0.035);
+  --sel: rgba(24, 24, 38, 0.055);
+  --rule: #e8e8ec;
+  --edge: #e0e0e5;
+  --rule2: #cdcdd4;
+  --ink: #19191c;
+  --ink2: #48484f;
+  --ink3: #606068;
+  --ink4: #85858e;
+  --pri: #1f1f23;
+  --tip-bg: #1f1f23;
+  --ch-bal: #5a5a63;
+  --dim: rgba(18, 18, 24, 0.34);
+  --scrim: rgba(18, 18, 24, 0.2);
+  --sh-pop: 0 16px 40px rgba(18, 18, 28, 0.14), 0 2px 6px rgba(18, 18, 28, 0.06);
+  --sh-knob: 0 1px 2px rgba(18, 18, 28, 0.16);
+}
+:root[data-theme="dark"] {
+  --bg: #111113;
+  --paper: #1b1b1e;
+  --float: #26262a;
+  --knob: #47474e;
+  --side: #111113;
+  --s2: #202024;
+  --s3: #303036;
+  --tag: #2b2b30;
+  --hover: rgba(255, 255, 255, 0.05);
+  --sel: rgba(255, 255, 255, 0.085);
+  --rule: #2b2b30;
+  --edge: #1b1b1e;
+  --rule2: #44444b;
+  --ink: #ededf0;
+  --ink2: #c3c3ca;
+  --ink3: #a2a2ab;
+  --ink4: #7b7b85;
+  --pen-soft: #38261d;
+  --pri: #3d3d44;
+  --pri-fg: #ffffff;
+  --on-accent: #1b1b1e;
+  --tip-bg: #3d3d44;
+  --tip-fg: #f4f4f6;
+  --ch-bal: #c1c1c9;
+  --dim: rgba(0, 0, 0, 0.58);
+  --scrim: rgba(0, 0, 0, 0.4);
+  --sh-pop: 0 16px 40px rgba(0, 0, 0, 0.5), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --sh-knob: 0 1px 2px rgba(0, 0, 0, 0.5);
+}

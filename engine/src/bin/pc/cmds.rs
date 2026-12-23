@@ -1,0 +1,129 @@
+//! 추가 기능. `commands/`의 파이썬 파일 하나가 명령 하나다.
+//! 엔진 밖에서 따로 돌리고, 부른 쪽이 관리자면 그 권한을 떼고 켠다.
+use std::path::PathBuf;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
+use windows::Win32::Security::AppLocker::{SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS, SAFER_LEVEL_OPEN, SAFER_LEVELID_NORMALUSER, SAFER_SCOPEID_USER, SaferCloseLevel, SaferComputeTokenFromLevel, SaferCreateLevel};
+use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+use windows::Win32::Security::{GetTokenInformation, PSID, SAFER_LEVEL_HANDLE, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation, TokenIntegrityLevel};
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+use windows::Win32::System::Threading::{CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForSingleObject};
+use windows::core::{PCWSTR, PWSTR, w};
+
+/// 폴더 자리는 설치할 때 pc.exe 옆에 적어 둔다.
+pub fn dir() -> Option<PathBuf> {
+    let noted = || std::fs::read_to_string(std::env::current_exe().ok()?.with_file_name("commands.txt")).ok().map(|s| PathBuf::from(s.trim()));
+    std::env::var_os("PC_COMMANDS").map(PathBuf::from).or_else(noted).filter(|d| d.is_dir())
+}
+
+/// (이름, 첫 줄 설명). `_`로 시작하는 파일은 함께 쓰는 도우미라 뺀다.
+pub fn list() -> Vec<(String, String)> {
+    let mut v: Vec<_> = dir().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten()
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "py"))
+        .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), about(&std::fs::read_to_string(&p).unwrap_or_default()))))
+        .filter(|(n, _)| !n.starts_with(['_', '.']))
+        .collect();
+    v.sort();
+    v
+}
+
+fn about(src: &str) -> String {
+    let s = src.trim_start_matches('\u{feff}').trim_start();
+    let Some(s) = s.strip_prefix("\"\"\"") else { return String::new() };
+    s.split("\"\"\"").next().unwrap_or("").trim().lines().next().unwrap_or("").trim().to_string()
+}
+
+/// 그런 명령이 없으면 None, 있으면 돌리고 끝난 코드를 준다.
+pub fn run(name: &str, args: &[String]) -> Option<Result<u32, String>> {
+    list().iter().find(|(n, _)| n == name)?;
+    let file = dir()?.join(format!("{name}.py"));
+    // SAFETY: 아직 다른 스레드가 없다
+    unsafe {
+        std::env::set_var("PYTHONUTF8", "1");
+        std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
+    }
+    let mut all = vec!["python".to_string(), file.to_string_lossy().into_owned()];
+    all.extend_from_slice(args);
+    Some(if elevated() { lowered(&all) } else {
+        std::process::Command::new(&all[0]).args(&all[1..]).status().map(|s| s.code().unwrap_or(1) as u32).map_err(|e| format!("파이썬을 켜지 못함: {e}"))
+    })
+}
+
+fn elevated() -> bool {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() { return false; }
+        let (mut e, mut n) = (TOKEN_ELEVATION::default(), 0);
+        let r = GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut _), size_of_val(&e) as u32, &mut n);
+        let _ = CloseHandle(tok);
+        r.is_ok() && e.TokenIsElevated != 0
+    }
+}
+
+/// 보통 권한의 토큰으로 켠다. 입출력은 그대로 물려준다.
+fn lowered(args: &[String]) -> Result<u32, String> {
+    let mut line: Vec<u16> = args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ").encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut go = || -> windows::core::Result<u32> {
+            let (mut level, mut tok, mut low) = (SAFER_LEVEL_HANDLE::default(), HANDLE::default(), PSID::default());
+            SaferCreateLevel(SAFER_SCOPEID_USER, SAFER_LEVELID_NORMALUSER, SAFER_LEVEL_OPEN, &mut level, None)?;
+            let made = SaferComputeTokenFromLevel(level, None, &mut tok, SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS(0), None);
+            let _ = SaferCloseLevel(level);
+            made?;
+            // 무결성 수준은 따로 내려야 한다. S-1-16-8192 = 보통
+            ConvertStringSidToSidW(w!("S-1-16-8192"), &mut low)?;
+            let label = TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: low, Attributes: 0x20 } };
+            SetTokenInformation(tok, TokenIntegrityLevel, &label as *const _ as *const _, size_of_val(&label) as u32)?;
+
+            let std = |n| GetStdHandle(n).inspect(|h| { let _ = SetHandleInformation(*h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT); }).unwrap_or_default();
+            let start = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESTDHANDLES,
+                hStdInput: std(STD_INPUT_HANDLE), hStdOutput: std(STD_OUTPUT_HANDLE), hStdError: std(STD_ERROR_HANDLE), ..Default::default()
+            };
+            let mut p = PROCESS_INFORMATION::default();
+            let made = CreateProcessAsUserW(Some(tok), PCWSTR::null(), Some(PWSTR(line.as_mut_ptr())), None, None, true, PROCESS_CREATION_FLAGS(0), None, PCWSTR::null(), &start, &mut p);
+            let _ = CloseHandle(tok);
+            made?;
+            let mut code = 1;
+            if WaitForSingleObject(p.hProcess, INFINITE) == WAIT_OBJECT_0 { GetExitCodeProcess(p.hProcess, &mut code)?; }
+            let _ = CloseHandle(p.hThread);
+            let _ = CloseHandle(p.hProcess);
+            Ok(code)
+        };
+        go().map_err(|e| format!("파이썬을 켜지 못함: {e}"))
+    }
+}
+
+/// 윈도우 프로그램이 읽는 방식으로 따옴표를 친다.
+fn quote(a: &str) -> String {
+    if !a.is_empty() && !a.contains([' ', '\t', '\n', '"']) { return a.into(); }
+    let (mut o, mut back) = (String::from("\""), 0);
+    for c in a.chars() {
+        match c {
+            '\\' => { back += 1; continue }
+            '"' => o.push_str(&"\\".repeat(back * 2 + 1)),
+            _ => o.push_str(&"\\".repeat(back)),
+        }
+        back = 0;
+        o.push(c);
+    }
+    o.push_str(&"\\".repeat(back * 2));
+    o + "\""
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quoting() {
+        for (a, b) in [("a", "a"), ("", "\"\""), ("a b", "\"a b\""), (r"C:\x y\", r#""C:\x y\\""#), (r#"a"b"#, r#""a\"b""#), (r#"a\"b"#, r#""a\\\"b""#), (r"a\b", r"a\b")] { assert_eq!(quote(a), b); }
+    }
+
+    #[test]
+    fn first_line_is_the_description() {
+        assert_eq!(about("\"\"\"표 저장: pc table\n\n자세히\n\"\"\"\nimport os"), "표 저장: pc table");
+        assert_eq!(about("\"\"\"한 줄\"\"\""), "한 줄");
+        assert_eq!(about("import os"), "");
+    }
+}

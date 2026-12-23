@@ -1,0 +1,26 @@
+# 엔진 설정. 고친 뒤 엔진을 다시 켜야 적용된다.
+
+# 이 말로 끝나는 버튼은 누르기 전에 묻는다. 나머지는 묻지 않는다
+ask = [
+  "결제", "결제하기", "구매하기", "주문하기", "이체하기", "이체실행", "송금하기", "영구 삭제", "완전히 삭제", "휴지통 비우기",
+  "pay", "buy now", "place order", "place your order", "complete purchase", "delete permanently", "empty recycle bin",
+]
+
+# 위의 말이라도 다른 페이지로 넘어가기만 하는 웹 링크면 묻지 않는 것
+link_ok = ["구매하기", "buy now"]
+
+# 장바구니 페이지에서는 주문서로 넘어가기만 하므로 묻지 않는 것
+cart_ok = ["구매하기", "주문하기"]
+
+# 이 말로 끝나는 버튼은 사용자만 누른다
+user_only = ["매수주문", "매도주문", "현금매수", "현금매도"]
+
+# 누르기 전에 묻는 키 ("앱:키"). 메신저 발송도 물으려면 "kakaotalk*:enter"처럼 넣는다
+ask_keys = ["explorer:shift+delete"]
+
+ask_format = true           # 디스크를 포맷하기 전에 물음 (터미널 명령과 포맷 창)
+ask_window = true           # 승인이 필요하면 PC 화면에도 창을 띄움. 폰과 함께 뜨고 먼저 누른 쪽을 따름
+ask_seconds = 0             # PC 창을 띄워 두는 시간(초). 0이면 제한 없음
+approve_minutes = 0         # 승인 요청이 살아 있는 시간(분). 0이면 제한 없음
+stop_on_mouse = true        # 사용자가 마우스를 움직이면 멈춤
+stop_key = "ctrl+alt+f10"   # 긴급 정지. 한 번 더 누르면 풀림

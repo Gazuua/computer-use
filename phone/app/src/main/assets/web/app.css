@@ -1,0 +1,86 @@
+/* PC 승인 화면. 틀 · 부품은 claude_session_manager 의 폰 화면(web/base.css · app.css · 2026-12-23 디자인 v4)을 옮긴 것
+ * 색 · 크기는 tokens.css · tone.css 의 토큰만 쓴다 */
+@font-face { font-family: Pretendard; font-weight: 45 920; src: url(PretendardVariable.woff2) format("woff2"); }
+* { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+html, body { height: 100%; }
+body {
+  font: 400 var(--fs-body)/var(--lh-body) Pretendard, sans-serif; color: var(--ink); background: var(--paper);
+  word-break: keep-all; overflow-wrap: anywhere; -webkit-user-select: none; user-select: none;
+}
+button { font: inherit; color: inherit; background: none; border: 0; text-align: left; }
+:focus-visible { outline: 2px solid var(--pen); outline-offset: 2px; }
+.hqi { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+.num { font-variant-numeric: tabular-nums; }
+
+.phone { display: flex; flex-direction: column; height: 100dvh; }
+.ph-top { display: flex; align-items: center; gap: var(--sp-4); min-height: calc(var(--h-lg) + 9px); padding: var(--sp-2) var(--sp-6); flex: none; }
+.ph-title { margin-right: auto; font-size: var(--fs-title); font-weight: 700; letter-spacing: var(--ls-big); white-space: nowrap; }
+.link { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: var(--fs-small); color: var(--ink3); white-space: nowrap; }
+.link.bad { color: var(--red); font-weight: 600; }
+.ph-body { flex: 1; min-height: 0; overflow: auto; }
+.ph-body::-webkit-scrollbar { display: none; }
+.card { padding: 14px 16px; }
+.card + .card { border-top: var(--sp-4) solid var(--bg); }
+
+.lamp { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.l-run { background: var(--green); }
+.l-ask { background: var(--pen); }
+.l-bad { background: var(--red); }
+.l-idle { border: 1.5px solid var(--ink4); }
+.w-ask { color: var(--pen); font-weight: 600; }
+.w-bad { color: var(--red); font-weight: 600; }
+.w-run { color: var(--ink2); }
+.w-idle { color: var(--ink3); }
+
+/* 승인할 것 하나 */
+.ask-h { display: flex; align-items: center; gap: 9px; font-size: var(--fs-compact); }
+.ask-h .t { margin-left: auto; color: var(--ink3); font-size: var(--fs-small); }
+.ask-w { margin-top: 10px; font-size: var(--fs-title); font-weight: 700; letter-spacing: var(--ls-big); line-height: var(--lh-head); }
+.ask-p { margin-top: 2px; color: var(--ink3); font-size: var(--fs-small); }
+.facts { list-style: none; margin-top: 12px; border-top: 1px solid var(--rule); }
+.facts li { display: flex; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--rule); }
+.facts .k { flex: none; max-width: 45%; color: var(--ink3); font-size: var(--fs-compact); }
+.facts .v { margin-left: auto; text-align: right; font-weight: 600; min-width: 0; }
+.facts .v:first-child { margin-left: 0; text-align: left; }
+.acts { display: grid; grid-template-columns: 1fr 2fr; gap: 8px; margin-top: 14px; }
+.big { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; border-radius: 14px; background: var(--s3); font-weight: 600; white-space: nowrap; }
+.big.main { background: var(--pri); color: var(--pri-fg); }
+.big.no { color: var(--red); }
+.big .hqi { width: 20px; height: 20px; }
+.big:active { opacity: .75; }
+.big[disabled] { opacity: .45; }
+.none { display: flex; align-items: center; gap: 12px; min-height: 40px; color: var(--ink3); }
+
+/* 볼 일 한 줄 (폰 등록 · 알림 꺼짐) */
+.warn { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 44px; }
+.warn .s { color: var(--ink2); font-size: var(--fs-compact); min-width: 0; }
+.warn > .btn, .warn > .hqi { margin-left: auto; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: var(--h-sm); padding: 0 14px; border: 1px solid var(--rule2); border-radius: var(--r-l); background: var(--paper); font-size: var(--fs-compact); font-weight: 600; white-space: nowrap; flex: none; }
+
+/* 기록 */
+.sec { font-size: var(--fs-subhead); font-weight: 700; }
+.sec i { font-style: normal; font-weight: 400; color: var(--ink3); }
+.row { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; align-items: center; column-gap: 12px; padding: 9px 0; }
+.row .n { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .p { grid-column: 2; color: var(--ink3); font-size: var(--fs-small); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .e { font-size: var(--fs-compact); text-align: right; white-space: nowrap; }
+.row .d { color: var(--ink3); font-size: var(--fs-small); text-align: right; }
+
+/* 설정 */
+.set { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; border-bottom: 1px solid var(--rule); width: 100%; }
+.set:last-child { border-bottom: 0; }
+.set .hqi { color: var(--ink2); }
+.set .n { font-weight: 600; white-space: nowrap; }
+.set .v { margin-left: auto; color: var(--ink3); font-size: var(--fs-compact); text-align: right; }
+.set .v.code { color: var(--ink); font-size: var(--fs-heading); font-weight: 700; letter-spacing: .02em; }
+.set .v + .btn { margin-left: 0; }
+
+.ph-tabs { flex: none; display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--rule); }
+.ph-tabs button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 4px; font-size: var(--fs-micro); line-height: var(--lh-tight); color: var(--ink3); }
+.ph-tabs .hqi { width: 20px; height: 20px; }
+.ph-tabs .on { color: var(--ink); font-weight: 600; }
+.ph-tabs .on .hqi { color: var(--pen); }
+.ph-badge { position: absolute; top: 2px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--pen); color: var(--on-accent); font-weight: 700; line-height: 18px; text-align: center; }
+
+.toast { position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); background: var(--tip-bg); color: var(--tip-fg); padding: var(--sp-5) var(--sp-6); border-radius: var(--r-l); font-size: var(--fs-compact); opacity: 0; transition: opacity .2s; pointer-events: none; width: max-content; max-width: calc(100vw - 24px); }
+.toast.show { opacity: 1; }

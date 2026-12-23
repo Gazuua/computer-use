@@ -1,0 +1,161 @@
+//! 폰과 엔진 사이의 중계. 보통 권한으로 돌고 스스로는 아무것도 승인하지 못한다.
+//! 밖에서는 `tailscale serve`로만 닿고, 여기서는 이 PC(127.0.0.1)에서 온 것만 받는다.
+#![windows_subsystem = "windows"]
+use pc_engine::phone::Phone;
+use pc_engine::proto::{Request as Ask, Response as Answer};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Config {
+    port: u16,
+    /// 받아 줄 주소 (이름:포트). 다른 이름으로 오면 거절한다
+    host: String,
+    /// 받아 줄 Tailscale 로그인
+    login: String,
+}
+
+const MAX_BODY: u64 = 8 * 1024;
+const MAX_WAIT: u64 = 600;
+
+fn engine(req: &Ask) -> Result<Answer, String> {
+    let name = std::env::var("PC_PIPE").unwrap_or(pc_engine::PIPE.into());
+    let mut tries = 0;
+    let mut f = loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(f) => break f,
+            Err(e) if e.raw_os_error() == Some(231) && tries < 100 => { tries += 1; std::thread::sleep(Duration::from_millis(20)); }
+            Err(_) => return Err("엔진이 꺼져 있음".into()),
+        }
+    };
+    let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    line.push(b'\n');
+    f.write_all(&line).map_err(|e| e.to_string())?;
+    let mut head = String::new();
+    BufReader::new(f).read_line(&mut head).map_err(|e| e.to_string())?;
+    serde_json::from_str(&head).map_err(|_| "엔진이 답하지 않음".into())
+}
+
+fn head(r: &Request, name: &str) -> Vec<String> {
+    r.headers().iter().filter(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name)).map(|h| h.value.as_str().to_string()).collect()
+}
+
+/// tailscale serve가 붙이는 로그인이 본인인지. 0이면 통과.
+fn check(c: &Config, r: &Request) -> u16 {
+    if !r.remote_addr().is_some_and(|a| a.ip().is_loopback()) { return 403; }
+    if head(r, "Host") != [c.host.as_str()] { return 421; }
+    if !head(r, "Tailscale-Funnel-Request").is_empty() { return 403; }
+    if c.login.is_empty() || head(r, "Tailscale-User-Login") != [c.login.as_str()] { return 403; }
+    // 앱만 쓴다. 웹 페이지가 몰래 부르는 것은 막는다
+    if r.url().starts_with("/api/") && (!head(r, "Origin").is_empty() || !head(r, "Sec-Fetch-Site").is_empty() || head(r, "X-Pc-Approve") != ["1"]) { return 403; }
+    0
+}
+
+fn send(r: Request, code: u16, v: Value) {
+    let h = Header::from_bytes("Content-Type", "application/json; charset=utf-8").unwrap();
+    let _ = r.respond(Response::from_string(v.to_string()).with_status_code(code).with_header(h));
+}
+
+fn query(url: &str, key: &str) -> u64 {
+    url.split_once('?').map(|(_, q)| q).unwrap_or("").split('&')
+        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key)).and_then(|(_, v)| v.parse().ok()).unwrap_or(0)
+}
+
+/// 받을 수 있는 앱의 버전 번호 (tools/apk.mjs가 적는다).
+fn app_code() -> u64 {
+    std::fs::read(pc_engine::relay_dir().join("app/app.json")).ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["code"].as_u64()).unwrap_or(0)
+}
+
+/// 폰이 길게 걸어 두는 요청. 새 요청이 오면 앞의 것은 끝낸다.
+fn poll(r: Request, turn: &AtomicU64) {
+    let (since, wait) = (query(r.url(), "since"), query(r.url(), "wait").min(MAX_WAIT));
+    let me = turn.fetch_add(1, Ordering::SeqCst) + 1;
+    let end = Instant::now() + Duration::from_secs(wait);
+    // 앱이 엔진이 꺼진 줄 이미 알면, 켜질 때까지 붙잡아 둔다
+    let known_down = query(r.url(), "down") == 1;
+    loop {
+        let left = end.saturating_duration_since(Instant::now()).as_secs();
+        let b = match engine(&Ask::Board { since, wait: left.min(10) }) {
+            Ok(a) if a.ok => { let mut b: Value = serde_json::from_str(&a.text).unwrap_or_default(); b["app"] = app_code().into(); b }
+            _ if known_down && left > 0 && turn.load(Ordering::SeqCst) == me => { std::thread::sleep(Duration::from_secs(1)); continue; }
+            _ => return send(r, 200, json!({ "rev": 0, "down": true })),
+        };
+        if b["rev"].as_u64() != Some(since) || left == 0 || turn.load(Ordering::SeqCst) != me { return send(r, 200, b); }
+    }
+}
+
+fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
+    let code = check(c, &r);
+    if code != 0 { let _ = r.respond(Response::empty(code)); return; }
+    let path = r.url().split('?').next().unwrap_or("").to_string();
+    match (r.method().clone(), path.as_str()) {
+        (Method::Get, "/api/poll") => poll(r, turn),
+        (Method::Get, "/" | "/app") => match std::fs::File::open(pc_engine::relay_dir().join("app/pc-approve.apk")) {
+            Ok(f) => {
+                let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
+                let _ = r.respond(Response::from_file(f).with_header(h("Content-Type", "application/vnd.android.package-archive"))
+                    .with_header(h("Content-Disposition", "attachment; filename=\"pc-approve.apk\"")));
+            }
+            Err(_) => { let _ = r.respond(Response::empty(404)); }
+        },
+        (Method::Post, "/api/sign" | "/api/deny" | "/api/key") => {
+            let mut body = vec![];
+            let _ = r.as_reader().take(MAX_BODY).read_to_end(&mut body);
+            let v: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            if path == "/api/key" {
+                let saved = Phone::new(&s("key"), &s("name")).and_then(|p| {
+                    let dir = pc_engine::relay_dir();
+                    std::fs::create_dir_all(&dir).ok()?;
+                    std::fs::write(dir.join("phone.json"), serde_json::to_vec(&p).ok()?).ok()?;
+                    Some(p.digits())
+                });
+                return match saved { Some(d) => send(r, 200, json!({ "ok": true, "digits": d })), None => send(r, 400, json!({ "ok": false, "text": "열쇠가 아님" })) };
+            }
+            let ask = if path == "/api/sign" { Ask::Sign { code: s("code"), sig: s("sig") } } else { Ask::Deny { code: s("code") } };
+            match engine(&ask) {
+                Ok(a) => send(r, 200, json!({ "ok": a.ok, "text": a.text })),
+                Err(e) => send(r, 503, json!({ "ok": false, "text": e })),
+            }
+        }
+        _ => { let _ = r.respond(Response::empty(404)); }
+    }
+}
+
+/// 이 PC의 tailnet 이름과 로그인을 읽어 설정 파일을 만든다.
+fn setup(port: u16) -> Result<Config, String> {
+    let exe = std::path::Path::new(&std::env::var("ProgramFiles").unwrap_or_default()).join("Tailscale/tailscale.exe");
+    let o = std::process::Command::new(exe).args(["status", "--json"]).output().map_err(|e| format!("Tailscale을 못 부름: {e}"))?;
+    let v: Value = serde_json::from_slice(&o.stdout).map_err(|_| "Tailscale 상태를 못 읽음")?;
+    let host = v["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_lowercase();
+    let user = v["Self"]["UserID"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+    let login = v["User"][&user]["LoginName"].as_str().unwrap_or("").to_string();
+    if host.is_empty() || login.is_empty() { return Err("Tailscale에 로그인돼 있지 않음".into()); }
+    let c = Config { port, host: format!("{host}:{port}"), login };
+    let dir = pc_engine::relay_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("config.json"), serde_json::to_vec_pretty(&c).unwrap()).map_err(|e| e.to_string())?;
+    Ok(c)
+}
+
+fn main() -> Result<(), String> {
+    let dir = pc_engine::relay_dir();
+    if std::env::args().any(|a| a == "--setup") { return setup(7940).map(|_| ()); }
+    let c: Config = match std::fs::read(dir.join("config.json")) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("config.json 오류: {e}"))?,
+        Err(_) => setup(7940)?,
+    };
+    let server = Server::http(("127.0.0.1", c.port)).map_err(|e| format!("{}번을 열 수 없음: {e}", c.port))?;
+    let (c, turn) = (Arc::new(c), Arc::new(AtomicU64::new(0)));
+    for r in server.incoming_requests() {
+        let (c, turn) = (c.clone(), turn.clone());
+        std::thread::spawn(move || handle(&c, r, &turn));
+    }
+    Ok(())
+}
