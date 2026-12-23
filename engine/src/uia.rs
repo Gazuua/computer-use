@@ -353,6 +353,8 @@ impl El {
             if pick && let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId) {
                 return done(p.Select(), "선택");
             }
+            // Qt 앱에서 Invoke는 한 번 누르기다. 두 번 눌러야 열리는 항목은 열리지 않는다 (카카오톡)
+            if open && self.el.CurrentFrameworkId().is_ok_and(|f| f == "Qt") { return None; }
             if let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
                 return done(p.Invoke(), "누름");
             }
