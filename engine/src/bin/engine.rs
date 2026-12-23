@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 use pc_engine::chrome::Link;
 use pc_engine::desk::Desk;
+use pc_engine::droid::Droid;
 use pc_engine::hand::Hand;
 use pc_engine::phone::Phone;
 use pc_engine::policy::Policy;
@@ -53,10 +54,11 @@ fn my_sid() -> windows::core::Result<String> {
     }
 }
 
-fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand, phone: &std::path::Path) {
+fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand, droid: &Droid, phone: &std::path::Path) {
     let mut f = unsafe { File::from_raw_handle(pipe.0) };
     let mut line = String::new();
-    let read = BufReader::new((&mut f).take(1 << 20)).read_line(&mut line);
+    // 폰이 보내는 화면 그림까지 들어갈 만큼
+    let read = BufReader::new((&mut f).take(1 << 24)).read_line(&mut line);
     if read.is_err() || line.is_empty() { return; }
     let say = |ok, text: String| (Response { ok, text, bytes: 0 }, vec![]);
     let (mut head, body) = match serde_json::from_str::<Request>(&line) {
@@ -66,13 +68,16 @@ fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand,
         // 잠근 것만 오가므로 누가 불러도 내용은 폰만 안다
         Ok(Request::Frame { code, since }) => match hand.frame(&code, since) { Ok(b) => (Response { ok: true, text: String::new(), bytes: 0 }, b), Err(e) => say(false, e) },
         Ok(Request::Input { code, n, data }) => match hand.input(&code, n, &data) { Ok(b) => (Response { ok: true, text: String::new(), bytes: 0 }, b), Err(e) => say(false, e) },
+        Ok(Request::DroidOpen { key, eph, sig }) => match droid.open(&key, &eph, &sig) { Ok(t) => say(true, t), Err(e) => say(false, e) },
+        Ok(Request::DroidNext { sid, n, data, wait }) => match pc_engine::phone::unhex(&data).ok_or("형식 오류".to_string()).and_then(|d| droid.next(&sid, n, &d, wait)) { Ok(b) => (Response { ok: true, text: String::new(), bytes: 0 }, b), Err(e) => say(false, e) },
         Ok(Request::Reload) if hand.busy() => say(false, "사용자가 폰에서 직접 하는 중".into()),
         Ok(Request::Reload) => match link.reload() { Ok(t) => say(true, t), Err(e) => say(false, e) },
         Ok(Request::Stop) => { STOP.store(true, Ordering::SeqCst); say(true, "정지함".into()) }
         Ok(Request::Status) => {
             let phone = match Phone::load(phone) { None => "폰 등록 안 됨", Some(_) if desk.phone_near() => "폰 연결됨", Some(_) => "폰 끊김" };
             let chrome = if link.up() { "크롬 연결됨" } else { "크롬 연결 안 됨" };
-            say(true, format!("엔진 켜짐{}, {phone}, {chrome}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else { "" }))
+ let droid = match (droid.known(), droid.up()) { (false, _) => String::new(), (_, up) => format!(", 폰 조작 {}", if up { "연결됨" } else { "끊김" }) };
+            say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else { "" }))
         }
         Ok(Request::Wait { code, secs }) => (desk.wait(&code, Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })), vec![]),
         Ok(Request::Board { since, wait }) => {
@@ -243,10 +248,10 @@ fn install() -> Result<(), String> {
 }
 
 /// 폰을 등록한다. 폰 화면의 여덟 자리와 맞는 열쇠만, 관리자만 고칠 수 있는 폴더에 적는다.
-fn enroll(digits: &str, home: &std::path::Path) -> Result<(), String> {
-    let to = home.join("phone.json");
+fn enroll(digits: &str, home: &std::path::Path, name: &str) -> Result<(), String> {
+    let to = home.join(name);
     if digits == "off" { return std::fs::remove_file(to).map_err(|e| e.to_string()); }
-    let p = Phone::load(&pc_engine::relay_dir().join("phone.json")).ok_or("폰에서 온 등록 요청이 없음")?;
+    let p = Phone::load(&pc_engine::relay_dir().join(name)).ok_or("폰에서 온 등록 요청이 없음")?;
     let d: String = digits.chars().filter(char::is_ascii_digit).collect();
     if d != p.digits() { return Err("폰 화면의 번호와 다름".into()); }
     std::fs::write(to, serde_json::to_vec(&p).unwrap()).map_err(|e| format!("등록 실패 (관리자 권한 필요): {e}"))
@@ -256,10 +261,12 @@ fn main() -> Result<(), String> {
     if std::env::args().any(|a| a == "--install") { return install(); }
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let home = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-    if let Some(d) = arg("--phone") { return enroll(&d, &home); }
+    if let Some(d) = arg("--phone") { return enroll(&d, &home, "phone.json"); }
+    if let Some(d) = arg("--droid") { return enroll(&d, &home, "droid.json"); }
     let phone = arg("--phone-file").map(PathBuf::from).unwrap_or(home.join("phone.json"));
     let desk = Arc::new(Desk::new());
     let link = Arc::new(Link::default());
+    let droid = Arc::new(Droid::new(arg("--droid-file").map(PathBuf::from).unwrap_or(home.join("droid.json"))));
     let hand = Arc::new(Hand::new(link.clone(), desk.clone()));
     let policy = Policy::load(&arg("--policy").map(PathBuf::from).unwrap_or(home.join("policy.toml")))?;
     let log = arg("--log").map(PathBuf::from)
@@ -278,9 +285,9 @@ fn main() -> Result<(), String> {
         let (d, jobs, secs) = (desk.clone(), tx.clone(), policy.ask_seconds);
         std::thread::spawn(move || window(d, jobs, secs));
     }
-    let (d, ph, li, ha) = (desk.clone(), phone.clone(), link.clone(), hand.clone());
+    let (d, ph, li, ha, dr) = (desk.clone(), phone.clone(), link.clone(), hand.clone(), droid.clone());
     std::thread::spawn(move || {
-        let mut w = match Worker::new(policy, log, ph, d, li, ha) { Ok(w) => w, Err(_) => std::process::exit(2) };
+        let mut w = match Worker::new(policy, log, ph, d, li, ha, dr) { Ok(w) => w, Err(_) => std::process::exit(2) };
         for (req, back) in rx {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(req)));
             let _ = back.send(r.unwrap_or_else(|_| (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])));
@@ -300,7 +307,7 @@ fn main() -> Result<(), String> {
             unsafe { let _ = CloseHandle(pipe); }
             continue;
         }
-        let (p, tx, desk, link, hand, phone) = (pipe.0 as isize, tx.clone(), desk.clone(), link.clone(), hand.clone(), phone.clone());
-        std::thread::spawn(move || serve(HANDLE(p as *mut _), tx, &desk, &link, &hand, &phone));
+        let (p, tx, desk, link, hand, droid, phone) = (pipe.0 as isize, tx.clone(), desk.clone(), link.clone(), hand.clone(), droid.clone(), phone.clone());
+        std::thread::spawn(move || serve(HANDLE(p as *mut _), tx, &desk, &link, &hand, &droid, &phone));
     }
 }

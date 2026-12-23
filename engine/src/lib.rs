@@ -1,5 +1,6 @@
 pub mod chrome;
 pub mod desk;
+pub mod droid;
 pub mod hand;
 pub mod input;
 pub mod notice;

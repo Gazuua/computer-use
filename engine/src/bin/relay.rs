@@ -21,6 +21,8 @@ struct Config {
 }
 
 const MAX_BODY: u64 = 64 * 1024;
+/// 폰이 찍은 화면까지
+const MAX_SHOT: u64 = 6 * 1024 * 1024;
 const MAX_WAIT: u64 = 600;
 
 fn engine(req: &Ask) -> Result<Answer, String> { engine_raw(req).map(|(a, _)| a) }
@@ -83,9 +85,9 @@ fn word<'a>(url: &'a str, key: &str) -> &'a str {
 
 fn query(url: &str, key: &str) -> u64 { word(url, key).parse().unwrap_or(0) }
 
-/// 받을 수 있는 앱의 버전 번호 (tools/apk.mjs가 적는다).
-fn app_code() -> u64 {
-    std::fs::read(pc_engine::relay_dir().join("app/app.json")).ok()
+/// 받을 수 있는 앱의 버전 번호 (tools/apk.mjs가 적는다). `app`은 승인, `ctl`은 폰 조작.
+fn app_code(name: &str) -> u64 {
+    std::fs::read(pc_engine::relay_dir().join(format!("app/{name}.json"))).ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["code"].as_u64()).unwrap_or(0)
 }
 
@@ -99,7 +101,7 @@ fn poll(r: Request, turn: &AtomicU64) {
     loop {
         let left = end.saturating_duration_since(Instant::now()).as_secs();
         let b = match engine(&Ask::Board { since, wait: left.min(10) }) {
-            Ok(a) if a.ok => { let mut b: Value = serde_json::from_str(&a.text).unwrap_or_default(); b["app"] = app_code().into(); b }
+            Ok(a) if a.ok => { let mut b: Value = serde_json::from_str(&a.text).unwrap_or_default(); b["app"] = app_code("app").into(); b["ctl"] = app_code("ctl").into(); b }
             _ if known_down && left > 0 && turn.load(Ordering::SeqCst) == me => { std::thread::sleep(Duration::from_secs(1)); continue; }
             _ => return send(r, 200, json!({ "rev": 0, "down": true })),
         };
@@ -114,7 +116,7 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
     match (r.method().clone(), path.as_str()) {
         (Method::Get, "/api/poll") => poll(r, turn),
         (Method::Get, "/api/frame") => { let a = engine_raw(&Ask::Frame { code: word(r.url(), "code").into(), since: query(r.url(), "since") }); send_raw(r, a) }
-        (Method::Get, "/" | "/app") => match std::fs::File::open(pc_engine::relay_dir().join("app/pc-approve.apk")) {
+        (Method::Get, "/" | "/app" | "/ctl") => match std::fs::File::open(pc_engine::relay_dir().join(if path == "/ctl" { "app/pc-phone.apk" } else { "app/pc-approve.apk" })) {
             Ok(f) => {
                 let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
                 // 나눠 보내면 크기가 빠져 앱이 얼마나 받았는지 모른다
@@ -123,19 +125,35 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
             }
             Err(_) => { let _ = r.respond(Response::empty(404)); }
         },
-        (Method::Post, "/api/sign" | "/api/deny" | "/api/key" | "/api/hand" | "/api/open" | "/api/input") => {
+        // 조작할 폰. 결과는 잠긴 채로 오고 답도 잠겨 있다
+        (Method::Post, "/api/droid/next") => {
+            let (sid, n, wait) = (word(r.url(), "sid").to_string(), query(r.url(), "n"), query(r.url(), "wait").min(MAX_WAIT));
+            let mut body = vec![];
+            let _ = r.as_reader().take(MAX_SHOT).read_to_end(&mut body);
+            send_raw(r, engine_raw(&Ask::DroidNext { sid, n, data: pc_engine::phone::hex(&body), wait }));
+        }
+        (Method::Post, "/api/sign" | "/api/deny" | "/api/key" | "/api/hand" | "/api/open" | "/api/input" | "/api/droid/open") => {
             let mut body = vec![];
             let _ = r.as_reader().take(MAX_BODY).read_to_end(&mut body);
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
             let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+            // 등록을 청한 열쇠를 적어 둔다. 사용자가 폰의 여덟 자리를 불러 줘야 등록된다
+            let note = |file: &str| Phone::new(&s("key"), &s("name")).and_then(|p| {
+                let dir = pc_engine::relay_dir();
+                std::fs::create_dir_all(&dir).ok()?;
+                std::fs::write(dir.join(file), serde_json::to_vec(&p).ok()?).ok()?;
+                Some(p.digits())
+            });
+            if path == "/api/droid/open" {
+                return match engine(&Ask::DroidOpen { key: s("key"), eph: s("eph"), sig: s("sig") }) {
+                    Ok(a) if a.ok => send(r, 200, serde_json::from_str(&a.text).unwrap_or_default()),
+                    Ok(a) if a.text == pc_engine::droid::NEW => match note("droid.json") { Some(d) => send(r, 200, json!({ "new": true, "digits": d })), None => send(r, 400, json!({ "text": "열쇠가 아님" })) },
+                    Ok(a) => send(r, 403, json!({ "text": a.text })),
+                    Err(e) => send(r, 503, json!({ "text": e })),
+                };
+            }
             if path == "/api/key" {
-                let saved = Phone::new(&s("key"), &s("name")).and_then(|p| {
-                    let dir = pc_engine::relay_dir();
-                    std::fs::create_dir_all(&dir).ok()?;
-                    std::fs::write(dir.join("phone.json"), serde_json::to_vec(&p).ok()?).ok()?;
-                    Some(p.digits())
-                });
-                return match saved { Some(d) => send(r, 200, json!({ "ok": true, "digits": d })), None => send(r, 400, json!({ "ok": false, "text": "열쇠가 아님" })) };
+                return match note("phone.json") { Some(d) => send(r, 200, json!({ "ok": true, "digits": d })), None => send(r, 400, json!({ "ok": false, "text": "열쇠가 아님" })) };
             }
             if path == "/api/input" { return send_raw(r, engine_raw(&Ask::Input { code: s("code"), n: v["n"].as_u64().unwrap_or(0), data: s("data") })); }
             let ask = match path.as_str() {

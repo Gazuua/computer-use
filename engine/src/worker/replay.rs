@@ -9,7 +9,7 @@ const KEEP: usize = 60;
 
 /// 단계를 한 곳. 바뀌었을 때만 `in`을 적는다.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Place { Tab(u32), Win(Hwnd) }
+pub(super) enum Place { Tab(u32), Win(Hwnd), Phone }
 
 /// 글이 아니라 요소를 가리키는 줄이면.
 pub(super) fn element(s: &str) -> Option<Pick> { Pick::parse(s).filter(Pick::is_element) }
@@ -75,6 +75,7 @@ impl Worker {
     /// 지금 보이는지만 본다. 기다리지 않는다.
     fn there(&mut self, spec: &str, within: &Option<String>) -> R<bool> {
         let p = Pick::parse(spec).ok_or_else(|| format!("unless에는 look에 보이는 줄을 적으세요: {spec}"))?;
+        if let Some(r) = self.droid_there(&p, within.as_deref()) { return r; }
         if p.is_tab() && self.link.up() { return self.web_there(&p, None); }
         if !p.is_element() { return Ok(p.any(&windows_seen(&win::list()))); }
         let tab = match within { Some(s) => self.tab_spec(s)?, None => self.web.cur };
@@ -101,10 +102,11 @@ impl Worker {
         Ok(r)
     }
 
-    fn place(&self) -> Option<Place> { self.web.cur.map(Place::Tab).or(self.cur.map(Place::Win)) }
+    fn place(&self) -> Option<Place> { if self.mob.cur { return Some(Place::Phone); } self.web.cur.map(Place::Tab).or(self.cur.map(Place::Win)) }
 
     fn line_of(&mut self, r: &str) -> Option<(String, Place)> {
         let n: u32 = r.strip_prefix('e')?.parse().ok()?;
+        if let Some(line) = self.droid_line_of(n) { return Some((line, Place::Phone)); }
         if let Some((line, tab)) = self.web_line_of(n) { return Some((line, Place::Tab(tab))); }
         let e = self.els.get(&n)?;
         // 메뉴처럼 제목 없는 창은 본 창에서 찾는다
@@ -122,12 +124,14 @@ impl Worker {
     fn place_line(&mut self, p: Place) -> Option<String> {
         match p {
             Place::Tab(t) => self.tab_line_of(t),
+            Place::Phone => Some("phone".into()),
             Place::Win(w) => Some(format!("{} \"{}\"", exe(w).trim_end_matches(".exe"), escape(&win::title(w)))),
         }
     }
 
     /// 창이나 탭의 번호면 어디인지.
     fn place_of(&self, spec: &str) -> Option<Place> {
+        if Self::is_droid(spec) { return Some(Place::Phone); }
         let n = |c: char| spec.strip_prefix(c).and_then(|n| n.parse::<u32>().ok());
         n('t').map(Place::Tab).or_else(|| self.wins.get(&n('w')?).map(|(w, _)| Place::Win(*w)))
     }

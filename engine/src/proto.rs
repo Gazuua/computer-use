@@ -25,6 +25,10 @@ pub enum Request {
     Frame { code: String, since: u64 },
     /// 폰이 잠가 보낸 입력. `n`은 늘 커지는 번호.
     Input { code: String, n: u64, data: String },
+    /// 조작할 폰이 붙는다. `key`는 등록한 열쇠, `eph`는 이번에 만든 열쇠.
+    DroidOpen { key: String, eph: String, sig: String },
+    /// 폰이 앞의 결과(잠근 것, 16진수)를 주고 다음 일을 기다린다. 답은 그 폰만 풀 수 있다.
+    DroidNext { sid: String, n: u64, data: String, wait: u64 },
     /// 크롬 탭 속 요소의 HTML. `up`만큼 바깥 요소를 본다.
     Html { target: String, up: u32 },
     /// 크롬 탭 속의 표를 칸 그대로. 답은 [{"title", "rows": [[글]]}] 모양의 JSON.

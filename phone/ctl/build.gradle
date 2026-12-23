@@ -1,0 +1,51 @@
+// 폰 조작 앱. 만들기: node tools/apk.mjs ctl (서버 주소 · 버전 · 서명 열쇠를 넘긴다 — 주소와 열쇠는 저장소에 없다)
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def prop = { String k, String d -> project.hasProperty(k) ? project.property(k).toString() : d }
+
+android {
+    namespace 'io.github.gazuua.pcphone'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'io.github.gazuua.pcphone'
+        minSdk 33
+        targetSdk 36
+        versionCode prop('paCode', '1') as int
+        versionName prop('paVersion', 'dev')
+        buildConfigField 'String', 'SERVER', "\"${prop('paServer', '')}\""
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    // 글꼴과 색은 승인 앱의 것을 같이 쓴다
+    sourceSets.main.assets.srcDirs += ['../app/src/main/assets']
+    androidResources.ignoreAssetsPattern = '!index.html:!app.js:!screen.js'
+    signingConfigs {
+        release {
+            storeFile file(System.getenv('PA_KS_PATH') ?: 'none')
+            storePassword System.getenv('PA_KS_PASS')
+            keyAlias 'approve'
+            keyPassword System.getenv('PA_KS_PASS')
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+        allWarningsAsErrors = false
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

@@ -13,7 +13,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * 새 버전을 앱이 직접 받아 안드로이드 설치기에 넘긴다 (브라우저를 거치지 않는다)
+ * 새 버전을 앱이 직접 받아 안드로이드 설치기에 넘긴다 (브라우저를 거치지 않는다) · 「폰 조작」 앱도 여기서 깐다
  * - 받은 것은 설치기의 임시 자리에만 둔다. 같은 열쇠로 서명한 것만 덮어 깔린다 (안드로이드가 확인한다)
  * - 확인 창은 늘 띄운다. 묻지 않고 깔면 앱이 말없이 꺼진다
  * - 확인 창은 앱이 앞에 있을 때만 뜬다. 뒤에 있었으면 돌아왔을 때 띄운다 (MainActivity.redraw)
@@ -22,22 +22,25 @@ final class Updater {
     private Updater() {}
 
     private static final long MAX = 64L * 1024 * 1024;
+    static final String CTL = "io.github.gazuua.pcphone";
 
     /** 받은 만큼(%). 받는 중이 아니면 -1 */
     static volatile int pct = -1;
+    static volatile String what = ""; // 받고 있는 것: app · ctl
     private static int session = -1; // 지금 설치. 버린 설치의 늦은 결과를 거른다
     private static Intent confirm;
 
-    static void start(Context c) {
+    static void start(Context c, String kind) {
         synchronized (Updater.class) {
             if (pct >= 0) return;
+            what = kind;
             pct = 0;
             session = -1;
             confirm = null;
         }
         final Context app = c.getApplicationContext();
         new Thread(() -> {
-            String why = run(app);
+            String why = run(app, kind);
             pct = -1;
             if (why != null) MainActivity.say(why);
             MainActivity.changed();
@@ -59,7 +62,7 @@ final class Updater {
             else session = -1;
         }
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && ask != null) MainActivity.changed();
-        else if (status != PackageInstaller.STATUS_SUCCESS) MainActivity.say(why(status)); // 되면 앱이 새 버전으로 바뀐다
+        else MainActivity.say(status == PackageInstaller.STATUS_SUCCESS ? "설치됨" : why(status)); // 이 앱을 깔았으면 새 버전으로 바뀌며 꺼진다
     }
 
     private static String why(int status) {
@@ -73,14 +76,14 @@ final class Updater {
     }
 
     /** 못 했으면 까닭 */
-    private static String run(Context app) {
+    private static String run(Context app, String kind) {
         PackageInstaller pi = app.getPackageManager().getPackageInstaller();
         for (PackageInstaller.SessionInfo s : pi.getMySessions()) drop(pi, s.getSessionId()); // 지난번에 확인하지 않은 것
         HttpURLConnection c = null;
         int id = -1;
         String fail = "PC에 안 닿음";
         try {
-            c = (HttpURLConnection) new URL(Net.SERVER + "/app").openConnection();
+            c = (HttpURLConnection) new URL(Net.SERVER + "/" + kind).openConnection();
             c.setConnectTimeout(10_000);
             c.setReadTimeout(30_000);
             c.setUseCaches(false);
@@ -89,7 +92,7 @@ final class Updater {
             long len = c.getContentLengthLong();
             if (len > MAX) return "파일이 너무 큼";
             PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            p.setAppPackageName(app.getPackageName());
+            p.setAppPackageName(kind.equals("ctl") ? CTL : app.getPackageName());
             if (len > 0) p.setSize(len);
             if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
             fail = "설치 실패";

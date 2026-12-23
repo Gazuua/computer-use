@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.res.Configuration;
 import android.graphics.Insets;
 import android.net.Uri;
@@ -324,6 +325,16 @@ public class MainActivity extends Activity {
         return getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName());
     }
 
+    /** 깔려 있는 「폰 조작」 앱 { code, version } · 없으면 null */
+    private Object ctl() {
+        try {
+            PackageInfo p = getPackageManager().getPackageInfo(Updater.CTL, 0);
+            return new JSONObject().put("code", p.getLongVersionCode()).put("version", p.versionName);
+        } catch (Exception e) {
+            return JSONObject.NULL;
+        }
+    }
+
     /** 알림 권한: 물을 수 있으면 묻고 · 다시 못 묻게 됐으면 이 앱의 알림 설정을 연다 */
     private void askNotify() {
         if (notifyOk()) {
@@ -425,7 +436,8 @@ public class MainActivity extends Activity {
                         .put("hand", hand == null ? JSONObject.NULL : hand).put("live", b.optString("live"))
                         .put("recent", b.optJSONArray("recent")).put("phone", Board.phone()).put("app", b.optInt("app"))
                         .put("key", key).put("notify", notifyOk()).put("battery", batteryOk())
-                        .put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).put("get", Updater.pct)
+                        .put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).put("get", Updater.pct).put("what", Updater.what)
+                        .put("ctl", b.optInt("ctl")).put("ctlHas", ctl())
                         .put("dark", night()).put("scale", getResources().getConfiguration().fontScale).toString();
             } catch (Exception e) {
                 return "{}";
@@ -511,9 +523,15 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void update() {
-            Updater.start(MainActivity.this);
+        public void update(String what) {
+            Updater.start(MainActivity.this, what.equals("ctl") ? "ctl" : "app");
             changed();
+        }
+
+        @JavascriptInterface
+        public void openCtl() {
+            Intent i = getPackageManager().getLaunchIntentForPackage(Updater.CTL);
+            if (i != null) runOnUiThread(() -> go(i));
         }
     }
 }

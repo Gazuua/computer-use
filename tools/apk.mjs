@@ -1,4 +1,6 @@
-// 폰 앱 만들기: node tools/apk.mjs → %LOCALAPPDATA%\pc-relay\app\pc-approve.apk · app.json
+// 폰 앱 만들기 → %LOCALAPPDATA%\pc-relay\app 의 apk 와 버전(json)
+//   node tools/apk.mjs       승인 앱 (pc-approve.apk · app.json)
+//   node tools/apk.mjs ctl   폰 조작 앱 (pc-phone.apk · ctl.json)
 //   서버 주소는 중계의 config.json 에서 읽어 앱에 넣는다. 버전은 만들 때마다 1씩
 //   서명 열쇠 release.jks · keystore.json 은 같은 폴더에 처음 한 번 만든다. 잃으면 새 버전이 덮어 깔리지 않는다
 // Gradle 데몬을 남기지 않고 gradlew --stop 은 쓰지 않는다 (이 PC 의 다른 빌드를 끊는다). SDK 에 새로 설치하지 않는다
@@ -27,11 +29,13 @@ if (!fs.existsSync(ks)) {
 }
 Object.assign(env, { PA_KS_PATH: ks, PA_KS_PASS: json(meta).pass });
 
-const code = (json(path.join(out, 'app.json'))?.code || 0) + 1, version = `1.${code}`;
+const what = process.argv[2] || 'app', file = { app: 'pc-approve.apk', ctl: 'pc-phone.apk' }[what];
+if (!file) die(`모르는 앱: ${what}`);
+const code = (json(path.join(out, `${what}.json`))?.code || 0) + 1, version = `1.${code}`;
 const dir = path.resolve(import.meta.dirname, '../phone');
-const g = spawnSync('cmd.exe', ['/d', '/c', path.join(dir, 'gradlew.bat'), 'assembleRelease', `-PpaServer=https://${host}`, `-PpaVersion=${version}`, `-PpaCode=${code}`, '--console=plain', '-q'], { cwd: dir, env, stdio: 'inherit' });
+const g = spawnSync('cmd.exe', ['/d', '/c', path.join(dir, 'gradlew.bat'), `:${what}:assembleRelease`, `-PpaServer=https://${host}`, `-PpaVersion=${version}`, `-PpaCode=${code}`, '--console=plain', '-q'], { cwd: dir, env, stdio: 'inherit' });
 if (g.status !== 0) die('빌드 실패');
-const apk = path.join(dir, 'app/build/outputs/apk/release/app-release.apk');
-fs.copyFileSync(apk, path.join(out, 'pc-approve.apk'));
-fs.writeFileSync(path.join(out, 'app.json'), JSON.stringify({ version, code }));
+const apk = path.join(dir, `${what}/build/outputs/apk/release/${what}-release.apk`);
+fs.copyFileSync(apk, path.join(out, file));
+fs.writeFileSync(path.join(out, `${what}.json`), JSON.stringify({ version, code }));
 console.log(`v${version} · ${Math.round(fs.statSync(apk).size / 1024)}KB`);

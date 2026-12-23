@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 장애를 돕는 앱이 아니므로 isAccessibilityTool 을 켜지 않는다. 앱이 접근성에 감춘 화면은 읽히지 않는 것이 맞다 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeViewScrolled"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagInputMethodEditor"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:description="@string/hands_about"
+    android:isAccessibilityTool="false"
+    android:notificationTimeout="50"
+    android:settingsActivity="io.github.gazuua.pcphone.MainActivity"
+    android:summary="@string/hands_short" />

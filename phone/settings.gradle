@@ -1,4 +1,4 @@
-// PC 승인 폰 앱. 라이브러리 없이 안드로이드 기본 기능만 쓴다 (받는 것은 빌드 도구 AGP 뿐)
+// 폰 앱 둘: app = PC 승인 (Java) · ctl = 폰 조작 (Kotlin). 안드로이드 기본 기능만 쓴다 (받는 것은 빌드 도구와 Kotlin 표준 라이브러리뿐)
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
@@ -7,4 +7,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = 'pc-approve-android'
-include ':app'
+include ':app', ':ctl'

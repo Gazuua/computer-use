@@ -1,11 +1,13 @@
 //! 요청을 순서대로 처리한다. 한 번에 하나만 돈다.
 mod behind;
+mod droid;
 mod hand;
 mod replay;
 mod web;
 
 use crate::chrome::Link;
 use crate::desk::{Card, Desk, now_ms};
+use crate::droid::Droid;
 use crate::hand::Hand;
 use crate::input;
 use crate::phone::{Phone, random_hex};
@@ -36,6 +38,9 @@ pub struct Worker {
     link: Arc<Link>,
     hand: Arc<Hand>,
     web: web::Web,
+    /// 조작할 폰
+    link_phone: Arc<Droid>,
+    mob: droid::Mob,
     /// 등록된 폰의 공개 열쇠 파일
     phone: PathBuf,
     uia: Uia,
@@ -170,9 +175,9 @@ fn brief(text: &str) -> String {
 }
 
 impl Worker {
-    pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>, hand: Arc<Hand>) -> R<Worker> {
+    pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>, hand: Arc<Hand>, link_phone: Arc<Droid>) -> R<Worker> {
         Ok(Worker {
-            pol, desk, link, hand, web: web::Web::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
+            pol, desk, link, hand, web: web::Web::default(), link_phone, mob: droid::Mob::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, aim: None, front: None, cursor: (0, 0),
             before: HashSet::new(), recent: VecDeque::new(), recent_at: None, patience: None, wanted: None, pending: None, granted: None,
         })
@@ -213,7 +218,7 @@ impl Worker {
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),
-            Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } => Ok(String::new()),
+            Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } | Request::DroidOpen { .. } | Request::DroidNext { .. } => Ok(String::new()),
         };
         let (ok, text) = match r { Ok(t) => (true, t), Err(e) => (false, e) };
         (Response { ok, text, bytes: png.len() }, png)
@@ -238,6 +243,7 @@ impl Worker {
     fn windows(&mut self) -> String {
         let mut v: Vec<String> = win::list().iter().map(|w| self.win_line(w)).collect();
         v.extend(self.tab_lines());
+        v.extend(self.droid_line());
         v.join("\n")
     }
 
@@ -284,6 +290,7 @@ impl Worker {
     }
 
     fn look(&mut self, spec: &str, all: bool, find: Option<&str>) -> R<String> {
+        if let Some(r) = self.droid_look(spec, find) { return r; }
         if let Some(t) = self.tab_spec(spec)? { return self.web_look(t, all, find); }
         self.web.cur = None;
         let w = self.window(spec)?;
@@ -314,6 +321,7 @@ impl Worker {
     }
 
     fn shot(&mut self, spec: &str, max: u32) -> R<(String, Vec<u8>)> {
+        if let Some(r) = self.droid_shot(spec, max) { return r; }
         if let Some(t) = self.tab_spec(spec)? { return self.web_shot(t, max); }
         self.web.cur = None;
         let w = self.window(spec)?;
@@ -370,6 +378,7 @@ impl Worker {
         for w in win::all().into_iter().filter(|w| !before.contains(w)) {
             if let Some(i) = win::info(w, &procs, front) { out.push(format!("새 창 {}", self.win_line(&i))); }
         }
+        if self.mob.cur { out.extend(self.droid_changes(ok)); return out; }
         if let Some(t) = self.web.cur { out.extend(self.web_changes(t, ok)); return out; }
         let Some(w) = self.cur else { return out };
         let Some(old) = self.seen.get(&w).cloned() else {
@@ -670,6 +679,7 @@ impl Worker {
     }
 
     fn step(&mut self, s: &Step) -> R<String> {
+        if let Some(r) = self.droid_step(s) { self.aim = None; return r; }
         if let Some(r) = self.web_step(s) { self.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
             let Some(t) = t else { continue };
@@ -849,7 +859,7 @@ impl Worker {
         use windows::Win32::System::SystemInformation::GetLocalTime;
         let t = unsafe { GetLocalTime() };
         let (ok, m) = match r { Ok(m) => (true, m), Err(m) => (false, m) };
-        let app = if self.web.cur.is_some() { self.web.host() } else { self.cur.map(exe).unwrap_or_default() };
+        let app = if self.mob.cur { self.droid_host() } else if self.web.cur.is_some() { self.web.host() } else { self.cur.map(exe).unwrap_or_default() };
         let line = serde_json::json!({
             "time": format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond), "app": app, "do": verb, "ok": ok, "result": mask(m),
         });

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 다크 (web/tone.css 의 다크 값 · bg = 종이(paper)) -->
+<resources>
+    <color name="bg">#1b1b1e</color>
+    <color name="pen">#e2895c</color>
+    <bool name="light_bars">false</bool>
+</resources>

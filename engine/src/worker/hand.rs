@@ -9,6 +9,7 @@ impl Worker {
             None if self.hand.busy() => (Aim::Same, "이어서".to_string()),
             // 크롬이 꺼져 있으면 폰에서 고른다. 맨 앞에 있는 창을 마음대로 열지 않는다
             None => (self.hand.seen_tab().unwrap_or(Aim::Pick), "PC 화면".into()),
+            Some(t) if Self::is_droid(t) => return Err("폰에서 할 일은 넘길 것 없이 사용자가 폰에서 바로 하면 됨. 말로 부탁하고 끝났다고 하면 이어서 하세요".into()),
             Some(t) => match self.tab_spec(t)? {
                 Some(n) => {
                     let v = self.chrome("tabs", serde_json::json!({}))?;

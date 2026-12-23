@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">폰 조작</string>
+    <string name="hands_short">PC에서 이 폰을 조작</string>
+    <string name="hands_about">내 PC의 Claude가 이 폰의 화면을 읽고 누르고 글을 넣습니다. 등록한 PC하고만 연결됩니다. 비밀번호 칸과 승인 앱은 읽지 않습니다. 조작하는 동안 위에 「PC 조작 중」이 보이고, 누르면 바로 멈춥니다.</string>
+</resources>

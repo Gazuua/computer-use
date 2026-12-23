@@ -91,6 +91,7 @@ impl Pick {
         if self.is_tab() { return self.value.as_ref().filter(|g| g.len() == 1).map(|g| g[0].clone()); }
         (!self.is_element()).then(|| self.kind.clone())
     }
+    pub fn is_phone(&self) -> bool { self.kind.eq_ignore_ascii_case("phone") }
     pub fn is_tab(&self) -> bool { self.kind.eq_ignore_ascii_case("chrome") }
 
     fn hit(&self, s: &Seen) -> bool {

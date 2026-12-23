@@ -51,6 +51,7 @@ fn site(s: &str) -> String {
 /// `look`과 `do`의 답에 적힌 창이나 탭의 줄이 어디인지: `w1 notepad "제목"`, `t2 chrome "제목" a.test [앞]`
 pub fn place_in(line: &str) -> Option<String> {
     let (n, rest) = line.split_once(' ')?;
+    if n == "phone" { return Some(n.into()); }
     if !is_number(n) || n.starts_with('e') { return None; }
     let (app, _) = rest.split_once(" \"")?;
     if n.starts_with('w') { return Some(app.to_lowercase()); }
@@ -93,6 +94,7 @@ impl Saved {
             for s in words(v) {
                 let p = match k.as_str() {
                     "open" if s.starts_with("http") => Some(site(s)),
+                    k if PLACES.contains(&k) && matches!(s, "phone" | "폰") => Some("phone".into()),
                     k if PLACES.contains(&k) => Pick::parse(s).and_then(|p| p.place()).map(|p| site(&p)),
                     _ => None,
                 };

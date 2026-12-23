@@ -42,7 +42,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.in
 // ---- 열쇠 ----
 
 /// 받을 때와 보낼 때의 열쇠가 다르다. 번호(nonce)는 다시 쓰이지 않게 늘 커지기만 한다.
-struct Keys { up: Aes256Gcm, down: Aes256Gcm, sent: AtomicU64, got: Mutex<u64> }
+pub(crate) struct Keys { up: Aes256Gcm, down: Aes256Gcm, sent: AtomicU64, got: Mutex<u64> }
 
 fn nonce(n: u64) -> [u8; 12] {
     let mut b = [0; 12];
@@ -51,7 +51,7 @@ fn nonce(n: u64) -> [u8; 12] {
 }
 
 impl Keys {
-    fn new(shared: &[u8], body: &str, phone: &str) -> Keys {
+    pub(crate) fn new(shared: &[u8], body: &str, phone: &str) -> Keys {
         let key = |way: &str| {
             let mut h = Sha256::new();
             for part in [format!("pc-hand {way}\n").as_bytes(), shared, &Sha256::digest(body.as_bytes()), phone.as_bytes()] { h.update(part); }
@@ -61,14 +61,14 @@ impl Keys {
     }
 
     /// 번호 여덟 바이트 뒤에 잠근 내용. `tag`는 무엇에 대한 답인지.
-    fn seal(&self, tag: &str, text: &[u8]) -> Vec<u8> {
+    pub(crate) fn seal(&self, tag: &str, text: &[u8]) -> Vec<u8> {
         let n = self.sent.fetch_add(1, SeqCst) + 1;
         let c = self.down.encrypt(&nonce(n).into(), Payload { msg: text, aad: tag.as_bytes() }).unwrap_or_default();
         [&n.to_be_bytes()[..], &c].concat()
     }
 
     /// 같은 번호나 지난 번호는 받지 않는다. 엿들은 입력을 다시 넣을 수 없다.
-    fn open(&self, n: u64, data: &[u8]) -> R<Vec<u8>> {
+    pub(crate) fn open(&self, n: u64, data: &[u8]) -> R<Vec<u8>> {
         let mut last = lock(&self.got);
         if n <= *last { return Err("이미 받은 입력".into()); }
         let t = self.up.decrypt(&nonce(n).into(), Payload { msg: data, aad: b"input" }).map_err(|_| "열쇠가 맞지 않음")?;

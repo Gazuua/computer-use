@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-const out = path.resolve(process.argv[2] || '.'), web = path.resolve(import.meta.dirname, '../phone/app/src/main/assets/web');
+const out = path.resolve(process.argv[2] || '.'), web = path.resolve(import.meta.dirname, '../phone/app/src/main/assets/web'), ctl = path.resolve(import.meta.dirname, '../phone/ctl/src/main/assets/web');
 const chrome = ['C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find((p) => fs.existsSync(p));
 fs.mkdirSync(out, { recursive: true });
 const now = Date.now(), min = 60_000, jobs = [], sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -16,11 +16,15 @@ const shots = {
   ask: { ...base, open: send, recent }, buy: { ...base, open: buy, recent, dark: true }, empty: { ...base, recent },
   first: { ...base, phone: '', notify: false }, down: { ...base, link: 'pc', recent: recent.slice(0, 2) },
   set: { ...base, tab: 'set' }, set2: { ...base, tab: 'set', phone: '', notify: false, battery: false, link: 'ts', app: 2, dark: true },
-  get: { ...base, tab: 'set', app: 2, get: 45 },
+  get: { ...base, tab: 'set', app: 2, get: 45, what: 'app' }, set3: { ...base, tab: 'set', ctl: 2, ctlHas: null }, set4: { ...base, tab: 'set', ctl: 2, ctlHas: { code: 2, version: '1.2' } },
 };
-for (const [name, s] of Object.entries(shots)) {
-  const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8').replace('<head>', `<head><base href="${pathToFileURL(web)}/">`)
-    .replace('<script src="app.js">', `<script>window.pcApp={state:()=>${JSON.stringify(JSON.stringify(s))}}</script><script src="app.js">`)
+// 폰 조작 앱
+const hand = { link: 'ok', on: true, digits: '48201957', paused: false, battery: true, version: '1.1', dark: false, scale: 1.15 };
+const hands = { 'c-first': { ...hand, link: 'new', on: false, battery: false }, 'c-ok': hand, 'c-stop': { ...hand, paused: true, dark: true }, 'c-down': { ...hand, link: 'ts' } };
+for (const [name, s] of [...Object.entries(shots), ...Object.entries(hands)]) {
+  const mine = name in hands, js = mine ? 'ctl.js' : 'app.js';
+  const html = fs.readFileSync(mine ? path.join(ctl, 'ctl.html') : path.join(web, 'index.html'), 'utf8').replace('<head>', `<head><base href="${pathToFileURL(web)}/">`)
+    .replace(`<script src="${js}">`, `<script>window.${mine ? 'ctl' : 'pcApp'}={state:()=>${JSON.stringify(JSON.stringify(s))}}</script><script src="${mine ? pathToFileURL(path.join(ctl, js)) : js}">`)
     .replace('</body>', s.tab ? '<script>[...document.querySelectorAll(".ph-tabs button")].pop().click()</script></body>' : '</body>');
   const f = path.join(out, name + '.html');
   fs.writeFileSync(f, html);

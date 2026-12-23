@@ -7,6 +7,7 @@ const ICON = {
   bell: '<path d="M4 11.2V7.3a4 4 0 0 1 8 0v3.9l1.2 1.3H2.8z"/><path d="M6.6 14h2.8"/>',
   power: '<path d="M8 2.3v5.5"/><path d="M4.6 4.9a5 5 0 1 0 6.8 0"/>',
   info: '<circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="5" r=".6" fill="currentColor"/>',
+  phone: '<rect x="4" y="1.800" width="8" height="12.400" rx="1.400"/><circle cx="8" cy="8" r="1.400"/>',
   link: '<rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 13.5h4M8 11v2.5"/>',
   close: '<path d="m4 4 8 8M12 4l-8 8"/>',
   screen: '<rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.2"/><path d="M5.5 13.6h5M8 11.2v2.4"/><path d="m7 5.200 3.200 1.800L7 8.800z"/>',
@@ -107,8 +108,7 @@ function screenPage(s) {
 }
 
 function setPage(s) {
-  const get = btn('btn num', () => pcApp.update(), s.get >= 0 ? `받는 중 ${s.get}%` : '받기');
-  get.disabled = s.get >= 0;
+  const get = (what) => { const b = btn('btn num', () => pcApp.update(what), s.get >= 0 && s.what === what ? `받는 중 ${s.get}%` : '받기'); b.disabled = s.get >= 0; return b; };
   const row = (ic, name, val, end, cls = '') => $('div', 'set', icon(ic), $('span', 'n', name), $('span', 'v num ' + cls, val), end);
   const mine = s.key?.digits && s.key.digits === s.phone;
   return [$('section', '',
@@ -116,7 +116,8 @@ function setPage(s) {
     row('finger', '이 폰', s.key?.err ? '화면 잠금 없음' : mine ? '등록됨' : s.key?.digits ? pair(s.key.digits) : '', null, mine || s.key?.err ? '' : 'code'),
     row('bell', '알림', s.notify ? '켜짐' : '꺼짐', !s.notify && btn('btn', () => pcApp.permit(), '켜기')),
     row('power', '배터리 제한', s.battery ? '없음' : '있음', !s.battery && btn('btn', () => pcApp.battery(), '풀기')),
-    row('info', '버전', s.version || '', s.app > s.code && get))];
+    row('info', '버전', s.version || '', s.app > s.code && get('app')),
+    (s.ctl > 0 || s.ctlHas) && row('phone', '폰 조작 앱', s.ctlHas?.version || '없음', s.ctl > (s.ctlHas?.code || 0) ? get('ctl') : btn('btn', () => pcApp.openCtl(), '열기')))];
 }
 
 function draw() {

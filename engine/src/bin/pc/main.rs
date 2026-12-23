@@ -23,7 +23,7 @@ pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
 pc stop                      정지. 정지 단축키로만 풀림
 pc status
 
-<창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부.
+<창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부. 휴대폰은 phone.
 단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
       focus open close wait wait_for / 좌표를 쓸 때는 in
 번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
@@ -32,6 +32,8 @@ pc status
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
     key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
+폰: open에 앱 이름이나 주소, in은 phone / key back home recents notifications enter backspace
+    right는 길게 누르기, drag는 밀기, scroll 3이 한 화면쯤, \"mouse\":true면 손가락으로 누름
 앱도 뒤에 둔 채 조작함. 못 하는 단계만 사용자의 손이 멎기를 기다려 앞에서 하고 쓰던 창을 돌려놓음
 예: pc do '[{\"type\":\"안녕\",\"into\":\"e3\"},{\"key\":\"ctrl+s\"}]'";
 
@@ -138,7 +140,7 @@ fn main() {
             }
         }
         Some("shot") => {
-            file = Some(get(2).unwrap_or("shot.png".into()));
+            file = Some(get(2).unwrap_or(if matches!(get(1).as_deref(), Some("phone" | "폰")) { "shot.jpg" } else { "shot.png" }.into()));
             Request::Shot { window: get(1).unwrap_or_else(|| fail("어느 창인지 적으세요")), max: None }
         }
         Some("approve") => Request::Approve {
