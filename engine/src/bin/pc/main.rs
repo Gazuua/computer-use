@@ -34,7 +34,7 @@ pc status
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
 폰: open에 앱 이름이나 주소, in은 phone / key back home recents notifications enter backspace
     right는 길게 누르기, drag는 밀기, scroll 3이 한 화면쯤, \"mouse\":true면 손가락으로 누름
-    글자를 안 알려 주는 앱은 사진에서 읽음. 이름 없는 아이콘은 click이나 hover에 \"as\":\"알림\"을 붙여 이름을 기억시킴
+글자를 안 알려 주는 창과 폰 앱은 사진에서 읽음([사진에서 읽음]). 이름 없는 아이콘은 click이나 hover에 \"as\":\"알림\"을 붙여 이름을 기억시킴
 앱도 뒤에 둔 채 조작함. 못 하는 단계만 사용자의 손이 멎기를 기다려 앞에서 하고 쓰던 창을 돌려놓음
 예: pc do '[{\"type\":\"안녕\",\"into\":\"e3\"},{\"key\":\"ctrl+s\"}]'";
 

@@ -42,29 +42,47 @@ pub(super) fn find_window(p: &Pick, spec: &str, before: &HashSet<Hwnd>, limit: O
 
 impl Worker {
     /// 나타나서 자리를 잡을 때까지 기다린다. 하나로 정해지지 않으면 누르지 않는다.
-    pub(super) fn find_el(&mut self, p: &Pick, spec: &str, within: &Option<String>) -> R<El> {
+    pub(super) fn find_spot(&mut self, p: &Pick, spec: &str, within: &Option<String>) -> R<Spot> {
         let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
         win::unfold(w);
         self.me.cur = Some(w);
         let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(PATIENT));
+        let mut shot: Option<droid::Item> = None;
         loop {
             halted()?;
-            let mut els = self.read(w)?;
-            els.retain(|(_, e)| e.useful(false));
+            let v = self.view(w, false)?;
+            let els: Vec<(u32, El)> = v.els.iter().filter(|(_, e)| e.useful(false)).cloned().collect();
             match p.one(&seen(&els, &lines(&els))) {
                 Ok(i) => {
                     let (n, e) = els[i].clone();
                     if was == Some(e.rect) {
                         self.els.insert(n, e.clone());
                         // 처음 보는 창이면 지금 모습을 기준으로 바뀐 것을 알린다
-                        if !self.me.seen.contains_key(&w) { self.remember(w, &els); }
-                        return Ok(e);
+                        if !self.me.seen.contains_key(&w) { self.remember(w, &v); }
+                        return Ok(Spot::El(Box::new(e)));
                     }
                     was = Some(e.rect);
                     sleep(50);
                 }
-                Err(e) if t.elapsed() > limit => return Err(format!("{spec} {e}")),
-                Err(_) => { was = None; sleep(100); }
+                Err(e) => {
+                    was = None;
+                    let e = match self.photo_find(p, &v) {
+                        Some(Ok((h, now))) => {
+                            if shot.as_ref().is_some_and(|o| photo::near(o, &now, 6)) {
+                                if !self.me.seen.contains_key(&w) { self.remember(w, &v); }
+                                return Ok(Spot::Pic(h, Box::new(now)));
+                            }
+                            shot = Some(now);
+                            if t.elapsed() > limit { return Err(format!("{spec} 자리가 계속 움직임")); }
+                            continue;
+                        }
+                        Some(Err(e)) => e,
+                        None => match v.pics { Some(Err(x)) => format!("{e}. {x}"), _ => e },
+                    };
+                    shot = None;
+                    if t.elapsed() > limit { return Err(format!("{spec} {e}")); }
+                    sleep(100);
+                }
             }
         }
     }
@@ -79,7 +97,7 @@ impl Worker {
         if tab.is_some() { return self.web_there(&p, tab); }
         let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
         win::unfold(w);
-        Ok(shown(&self.read(w)?, &p))
+        Ok(self.view(w, false)?.shows(&p))
     }
 
     pub(super) fn once(&mut self, s: &Step) -> R<String> {
@@ -92,7 +110,13 @@ impl Worker {
     fn unless_there(&mut self, s: &Step) -> R<String> {
         for u in s.unless.iter().flat_map(|u| u.all()) { if self.there(u, &s.r#in)? { return Ok("이미 있어 건너뜀".into()); } }
         let (mut kept, at, line) = self.reusable(s);
+        self.named = None;
         let r = self.step(s)?;
+        // 이름을 붙였으면 다음에는 좌표가 아니라 그 이름으로 찾는다
+        if let Some(line) = self.named.take() {
+            for t in [&mut kept.click, &mut kept.double, &mut kept.right, &mut kept.hover].into_iter().flatten() { *t = Target::Ref(line.clone()); }
+            kept.r#as = None;
+        }
         let end = if s.open.is_some() { self.place() } else { at };
         // 하는 사이 같은 세션이 다른 줄에서 한 것이 끼어들었을 수 있다
         if let Some(p) = at && line.is_some() && self.recent(|r| r.at) != at { kept.r#in = line.flatten().or_else(|| self.place_line(p)); }
@@ -112,6 +136,7 @@ impl Worker {
         if let Some(n) = r.strip_prefix('p') { return Some((self.droid_line_of(n.parse().ok()?)?, Place::Phone)); }
         let n: u32 = r.strip_prefix('e')?.parse().ok()?;
         if let Some((line, tab)) = self.web_line_of(n) { return Some((line, Place::Tab(tab))); }
+        if let Some((line, w)) = self.photo_line_of(n) { return Some((line, Place::Win(w))); }
         let e = self.els.get(&n)?;
         // 메뉴처럼 제목 없는 창은 본 창에서 찾는다
         let w = if win::title(e.hwnd).is_empty() { self.me.cur? } else { e.hwnd };

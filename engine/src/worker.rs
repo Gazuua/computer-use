@@ -2,6 +2,7 @@
 mod behind;
 mod droid;
 mod hand;
+mod photo;
 mod replay;
 mod web;
 
@@ -17,6 +18,7 @@ use crate::policy::{Gate, Policy, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
 use crate::uia::{El, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
+use photo::View;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -60,6 +62,8 @@ struct Mine {
     scale: HashMap<Hwnd, f64>,
     /// 이번 do를 시작할 때 있던 창들
     before: HashSet<Hwnd>,
+    /// 마지막으로 사진에서 읽어 보여 준 창과 그 안의 것
+    photo: (Hwnd, Vec<(u32, droid::Item)>),
     web: web::Mine,
     mob: droid::Mine,
 }
@@ -86,6 +90,12 @@ pub struct Worker {
     refs: HashMap<(Hwnd, Vec<i32>), u32>,
     next_ref: u32,
     els: HashMap<u32, El>,
+    /// 사진에서 읽은 것과 그 창
+    pics: HashMap<u32, (Hwnd, droid::Item)>,
+    pic_refs: HashMap<(Hwnd, u64), u32>,
+    taken: Vec<photo::Taken>,
+    /// 방금 이름을 붙인 것을 다음에 가리킬 줄
+    named: Option<String>,
     /// 마지막 Enter 뒤로 그 창에 친 글. 누가 쳤든 Enter를 치면 함께 나간다
     typed: (Hwnd, String),
     front: Option<behind::Front>,
@@ -109,6 +119,13 @@ struct Pending { card: Card, need: Consent, steps: Vec<Step>, who: String }
 
 /// 승인 화면에 보여 줄 줄 수. 넘치면 몇 개가 더 있는지 적는다.
 const FACTS: usize = 30;
+
+/// 그 자리를 품은, 이름이 있는 가장 작은 요소.
+fn top(els: Vec<(u32, El)>, x: i32, y: i32) -> Option<El> {
+    els.into_iter().map(|(_, e)| e)
+        .filter(|e| e.useful(false) && !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
+        .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64)
+}
 
 /// 금액, 그리고 누구에게·무엇을 사는지 적힌 줄만 고른다. 이름표만 있는 줄은 다음 줄과 잇는다.
 fn facts(lines: &[String]) -> Vec<String> {
@@ -156,7 +173,7 @@ fn new_code() -> String {
     (0..4).map(|_| { let c = set[n % set.len()] as char; n /= set.len(); c }).collect()
 }
 
-enum Spot { El(Box<El>), At(Hwnd, i32, i32) }
+enum Spot { El(Box<El>), At(Hwnd, i32, i32), Pic(Hwnd, Box<droid::Item>) }
 
 fn sleep(ms: u64) { std::thread::sleep(Duration::from_millis(ms)); }
 
@@ -205,6 +222,7 @@ impl Worker {
         Ok(Worker {
             lane, pol: s.pol, desk: s.desk, link: s.link, hand: s.hand, web: web::Web::default(), link_phone: s.droid, mob: droid::Mob::default(), phone: s.phone, uia: (lane == Lane::Pc).then(Uia::new).transpose()?, log: s.log, recents: s.recents,
             who: String::new(), me: Mine::default(), others: Each::default(), wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
+            pics: HashMap::new(), pic_refs: HashMap::new(), taken: vec![], named: None,
             typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, wanted: None, pending: None, granted: None,
         })
     }
@@ -327,13 +345,15 @@ impl Worker {
         Ok(out)
     }
 
-    fn remember(&mut self, w: Hwnd, els: &[(u32, El)]) {
+    fn remember(&mut self, w: Hwnd, v: &View) {
+        self.me.photo = (w, v.items().to_vec());
+        let els = &v.els;
         if self.els.len() > 30_000 { self.els.clear(); self.refs.clear(); self.me.seen.clear(); self.me.terms.clear(); }
         for (n, e) in els {
             self.els.insert(*n, e.clone());
             if let Some(t) = &e.screen { self.me.terms.insert(*n, t.clone()); }
         }
-        self.me.seen.insert(w, els.iter().filter(|(_, e)| e.useful(false)).map(|(n, e)| (*n, e.line())).collect());
+        self.me.seen.insert(w, v.lines());
     }
 
     fn look(&mut self, spec: &str, all: bool, find: Option<&str>) -> R<String> {
@@ -342,15 +362,15 @@ impl Worker {
         self.me.web.cur = None;
         let w = self.window(spec)?;
         win::unfold(w);
-        let els = self.read(w)?;
-        self.remember(w, &els);
+        let v = self.view(w, false)?;
+        self.remember(w, &v);
         self.me.cur = Some(w);
-        Ok(self.page(w, &els, all, find, LOOK_LINES))
+        Ok(self.page(w, &v, all, find, LOOK_LINES))
     }
 
-    fn page(&mut self, w: Hwnd, els: &[(u32, El)], all: bool, find: Option<&str>, max: usize) -> String {
+    fn page(&mut self, w: Hwnd, v: &View, all: bool, find: Option<&str>, max: usize) -> String {
         let q = find.map(str::to_lowercase);
-        let lines: Vec<String> = els.iter()
+        let mut lines: Vec<String> = v.els.iter()
             .filter(|(_, e)| e.useful(all))
             .filter_map(|(n, e)| {
                 let (l, hit) = (format!("e{n} {}", e.line()), |l: &str| q.as_ref().is_none_or(|q| l.to_lowercase().contains(q)));
@@ -359,7 +379,13 @@ impl Worker {
                 (hit(&l) || !t.is_empty()).then(|| l + &t[t.len().saturating_sub(TERM_LINES)..].iter().map(|t| format!("\n  | {t}")).collect::<String>())
             })
             .collect();
+        lines.extend(v.items().iter().filter(|(_, e)| q.as_ref().is_none_or(|q| droid::says(e, q))).map(|(n, e)| format!("e{n} {}", e.line)));
         let mut out = win::info(w, &win::processes(), win::foreground()).map(|i| self.win_line(&i)).into_iter().collect::<Vec<_>>();
+        match &v.pics {
+            Some(Ok(_)) => if let Some(l) = out.first_mut() { l.push_str(" [사진에서 읽음]"); },
+            Some(Err(e)) => out.push(format!("창 속을 읽지 못함. {e}")),
+            None => {}
+        }
         if lines.is_empty() { out.push("보이는 요소 없음. shot으로 확인하세요".into()); }
         let more = lines.len().saturating_sub(max);
         out.extend(lines.into_iter().take(max));
@@ -433,9 +459,9 @@ impl Worker {
         if let Some(t) = self.me.web.cur { out.extend(self.web_changes(t, ok)); return out; }
         let Some(w) = self.me.cur else { return out };
         let Some(old) = self.me.seen.get(&w).cloned() else {
-            if let Ok(els) = self.read(w) {
-                self.remember(w, &els);
-                out.push(self.page(w, &els, false, None, DIFF_LINES * 2));
+            if let Ok(v) = self.view(w, true) {
+                self.remember(w, &v);
+                out.push(self.page(w, &v, false, None, DIFF_LINES * 2));
             }
             return out;
         };
@@ -443,7 +469,7 @@ impl Worker {
         let (mut lines, mut term) = (vec![], vec![]);
         for wait in [0, 250] {
             sleep(wait);
-            let mut els = match self.read(w) {
+            let mut v = match self.view(w, true) {
                 Ok(v) => v,
                 Err(_) if win::pid_of(w) == 0 => {
                     self.me.cur = None;
@@ -455,17 +481,17 @@ impl Worker {
             };
             // 명령이 찍는 글이 멎을 때까지. 계속 바뀌는 화면도 있으니 3초까지만
             let t = Instant::now();
-            while els.iter().any(|(_, e)| e.screen.is_some()) && t.elapsed() < Duration::from_secs(3) {
+            while v.els.iter().any(|(_, e)| e.screen.is_some()) && t.elapsed() < Duration::from_secs(3) {
                 sleep(200);
                 let Ok(next) = self.read(w) else { break };
-                let same = next.iter().filter_map(|(_, e)| e.screen.as_ref()).eq(els.iter().filter_map(|(_, e)| e.screen.as_ref()));
-                els = next;
+                let same = next.iter().filter_map(|(_, e)| e.screen.as_ref()).eq(v.els.iter().filter_map(|(_, e)| e.screen.as_ref()));
+                v.els = next;
                 if same { break; }
             }
             lines.clear();
             term.clear();
             let mut now = HashSet::new();
-            for (n, e) in els.iter().filter(|(_, e)| e.useful(false)) {
+            for (n, e) in v.els.iter().filter(|(_, e)| v.pics.is_none() && e.useful(false)) {
                 now.insert(*n);
                 let l = e.line();
                 if let (Some(s), Some(o)) = (&e.screen, was.get(n)) {
@@ -478,6 +504,10 @@ impl Worker {
                     None => lines.push(format!("+ e{n} {l}")),
                 }
             }
+            for (n, e) in v.items() {
+                now.insert(*n);
+                if old.get(n).is_none_or(|o| *o != e.line) { lines.push(format!("+ e{n} {}", e.line)); }
+            }
             // 닫히는 중인 창은 속부터 비워진다
             for _ in 0..if now.is_empty() && !old.is_empty() { 20 } else { 0 } {
                 if win::pid_of(w) == 0 { self.me.cur = None; out.push("창이 닫혔음".into()); return out; }
@@ -485,7 +515,7 @@ impl Worker {
             }
             let gone = old.keys().filter(|n| !now.contains(n)).count();
             if gone > 0 { lines.push(format!("- 사라진 요소 {gone}개")); }
-            self.remember(w, &els);
+            self.remember(w, &v);
             if !lines.is_empty() || !term.is_empty() { break; }
         }
         if lines.is_empty() && term.is_empty() { out.push("화면 변화 없음".into()); }
@@ -498,7 +528,11 @@ impl Worker {
 
     fn spot(&mut self, t: &Target, within: &Option<String>) -> R<Spot> {
         match t {
-            Target::Ref(r) => Ok(Spot::El(Box::new(self.el(r, within)?))),
+            Target::Ref(r) => {
+                if let Some(p) = Pick::parse(r) { return self.find_spot(&p, r, within); }
+                if let Some((w, e)) = r.strip_prefix('e').and_then(|n| self.pics.get(&n.parse().ok()?)) { return Ok(Spot::Pic(*w, Box::new(e.clone()))); }
+                Ok(Spot::El(Box::new(self.el(r, within)?)))
+            }
             Target::At([x, y]) => {
                 let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("좌표를 쓸 때는 in에 창을 적으세요")? };
                 let s = self.me.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
@@ -509,8 +543,10 @@ impl Worker {
     }
 
     fn el(&mut self, r: &str, within: &Option<String>) -> R<El> {
-        if let Some(p) = Pick::parse(r) { return self.find_el(&p, r, within); }
+        const FLAT: &str = "사진에서 읽은 것이라 글을 바로 넣을 수 없음. 눌러서 고른 뒤 type을 쓰세요";
+        if let Some(p) = Pick::parse(r) { return match self.find_spot(&p, r, within)? { Spot::El(e) => Ok(*e), _ => Err(FLAT.into()) }; }
         let n: u32 = r.strip_prefix('e').and_then(|n| n.parse().ok()).ok_or_else(|| format!("요소 번호가 아님: {r}"))?;
+        if self.pics.contains_key(&n) { return Err(FLAT.into()); }
         self.els.get(&n).cloned().ok_or_else(|| format!("{r}를 모름. look을 다시 하세요"))
     }
 
@@ -518,6 +554,7 @@ impl Worker {
         match s {
             Spot::El(e) => { let (x, y) = e.center()?; Ok((e.hwnd, x, y)) }
             Spot::At(w, x, y) => Ok((*w, *x, *y)),
+            Spot::Pic(w, e) => { let (x, y) = e.center(); Ok((*w, x, y)) }
         }
     }
 
@@ -526,16 +563,13 @@ impl Worker {
         match s {
             Spot::El(e) if matches!(e.kind_name(), "edit" | "doc") => String::new(),
             Spot::El(e) => e.name.clone(),
+            Spot::Pic(_, e) => e.name.clone(),
             Spot::At(w, x, y) => self.under(*w, *x, *y).map(|e| e.name).unwrap_or_default(),
         }
     }
 
-    /// 그 자리에 있는, 이름이 있는 가장 작은 요소. look 없이 shot만 보고 누를 수도 있어 지금 읽어서 본다.
-    fn under(&mut self, w: Hwnd, x: i32, y: i32) -> Option<El> {
-        self.read(w).ok()?.into_iter().map(|(_, e)| e)
-            .filter(|e| e.useful(false) && !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
-            .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64)
-    }
+    /// 그 자리에 있는 것. look 없이 shot만 보고 누를 수도 있어 지금 읽어서 본다.
+    fn under(&mut self, w: Hwnd, x: i32, y: i32) -> Option<El> { top(self.read(w).ok()?, x, y) }
 
     fn gate(&mut self, name: &str, w: Hwnd) -> R<()> {
         let n = name.split('(').next().unwrap_or("").trim().to_lowercase();
@@ -674,14 +708,18 @@ impl Worker {
     }
 
     fn ask(&mut self, what: &str, w: Hwnd) -> R<()> {
-        let lines: Vec<String> = self.read(self.me.cur.unwrap_or(w)).unwrap_or_default().iter()
+        let v = self.view(self.me.cur.unwrap_or(w), false).unwrap_or(View { els: vec![], pics: None });
+        let photo = !v.items().is_empty();
+        let mut lines: Vec<String> = v.els.iter()
             .filter(|(_, e)| e.useful(false) && !e.password && (e.kind_name() != "button" || is_money(&e.name)))
             .map(|(_, e)| match &e.value {
                 Some(v) if !v.is_empty() && *v != e.name => format!("{}: {v}", e.name),
                 _ => e.name.clone(),
             })
             .map(|l| squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty()).collect();
-        self.consent(Consent { what: what.into(), place: format!("{} · {}", exe(w).trim_end_matches(".exe"), win::title(w)), facts: facts(&lines) })
+        lines.extend(v.items().iter().map(|(_, e)| squeeze(&photo::mended(e), 120)).filter(|l| !l.is_empty()));
+        let place = format!("{} · {}{}", exe(w).trim_end_matches(".exe"), win::title(w), if photo { " (사진에서 읽음)" } else { "" });
+        self.consent(Consent { what: what.into(), place, facts: facts(&lines) })
     }
 
     fn consent(&mut self, need: Consent) -> R<()> {
@@ -739,14 +777,16 @@ impl Worker {
 
     fn step(&mut self, s: &Step) -> R<String> {
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
-        if s.r#as.is_some() { return Err("as는 폰에서만 씀".into()); }
+        if s.r#as.is_some() && match &s.r#in { Some(t) => self.tab_spec(t)?, None => self.me.web.cur }.is_some() { return Err(photo::NO_AS.into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
             let Some(t) = t else { continue };
-            let spot = self.spot(t, &s.r#in)?;
-            let name = self.name_at(&spot);
-            let w = match &spot { Spot::El(e) => e.hwnd, Spot::At(w, ..) => *w };
-            self.gate(&name, w)?;
+            let mut spot = self.spot(t, &s.r#in)?;
+            let seen = self.photo_under(&mut spot)?;
+            let name = match &seen { Ok(e) => e.name.clone(), Err(n) => n.clone() };
+            let w = match &spot { Spot::El(e) => e.hwnd, Spot::At(w, ..) | Spot::Pic(w, _) => *w };
+            match &seen { Ok(e) => self.photo_gate(&e.names, w)?, Err(n) => self.gate(n, w)? }
+            if let Some(n) = &s.r#as { if seen.is_err() { return Err(photo::NO_AS.into()); } let (_, x, y) = self.locate(&spot)?; self.photo_name(w, n, (x, y))?; }
             self.target(w);
             if let Spot::El(e) = &spot && !s.mouse && !right {
                 if times == 1 && self.aim_at(s, e) { return Ok(format!("\"{}\" 칸을 고름", e.name)); }
@@ -758,14 +798,18 @@ impl Worker {
             return Ok(format!("\"{name}\" 마우스 클릭"));
         }
         if let Some(t) = &s.hover {
-            let sp = self.spot(t, &s.r#in)?;
+            let mut sp = self.spot(t, &s.r#in)?;
+            let seen = if s.r#as.is_some() || matches!(sp, Spot::Pic(..)) { self.photo_under(&mut sp)?.is_ok() } else { false };
             let (w, x, y) = self.locate(&sp)?;
             self.target(w);
+            if let Some(n) = &s.r#as { return if seen { self.photo_name(w, n, (x, y)) } else { Err(photo::NO_AS.into()) }; }
             self.point(w, x, y)?;
             return Ok("올려 둠".into());
         }
         if let Some(t) = &s.drag {
-            let (from, to) = (self.spot(t, &s.r#in)?, self.spot(s.to.as_ref().ok_or("drag에는 to가 필요함")?, &s.r#in)?);
+            let (mut from, to) = (self.spot(t, &s.r#in)?, self.spot(s.to.as_ref().ok_or("drag에는 to가 필요함")?, &s.r#in)?);
+            // 밀어서 결제하는 단추도 있다
+            if let Ok(e) = self.photo_under(&mut from)? { let (w, ..) = self.locate(&from)?; self.photo_gate(&e.names, w)?; }
             let ((w, x, y), (w2, x2, y2)) = (self.locate(&from)?, self.locate(&to)?);
             self.target(w);
             self.point(w, x, y)?;
@@ -873,8 +917,8 @@ impl Worker {
             let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
             loop {
                 halted()?;
-                let els = self.read(w)?;
-                let hit = if let Some(p) = &pick { replay::shown(&els, p) } else { els.into_iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(&q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(&q)))) };
+                let v = self.view(w, false)?;
+                let hit = if let Some(p) = &pick { v.shows(p) } else { v.says(&q) || v.els.into_iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(&q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(&q)))) };
                 if hit { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
                 sleep(100);

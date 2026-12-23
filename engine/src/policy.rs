@@ -155,9 +155,10 @@ impl Policy {
 
     /// 승인을 물을 말을 잘못 읽었으면 바른 말로 고친다.
     pub fn mend(&self, name: &str) -> String {
-        if self.gate_within(name, 60, To::Here) != Gate::Free { return name.into(); }
         let c = clean(name);
-        let Some(w) = self.user_only.iter().chain(&self.ask).find(|w| !w.is_ascii() && crate::eye::ends_like(&c, w)) else { return name.into() };
+        let like = |f: &dyn Fn(&str, &str) -> bool| self.user_only.iter().chain(&self.ask).filter(|w| !w.is_ascii() && f(&c, w)).max_by_key(|w| w.chars().count());
+        // 똑같은 말이 있으면 그것부터
+        let Some(w) = like(&|c, w| crate::eye::squash(c).ends_with(&crate::eye::squash(w))).or_else(|| like(&crate::eye::ends_like)) else { return name.into() };
         let t = crate::eye::squash(&c);
         let head: String = t.chars().take(t.chars().count() - crate::eye::squash(w).chars().count()).collect();
         if head.is_empty() { w.clone() } else { format!("{head} {w}") }
@@ -180,7 +181,7 @@ mod tests {
     #[test]
     fn misread_buttons_still_ask() {
         let p = Policy::default();
-        for (n, w) in [("이제 하기", "이체하기"), ("이세하기", "이체하기"), ("50,000원 이제하기", "50,000원 이체하기"), ("결제하기", "결제하기")] { assert_eq!((p.gate_read(n), p.mend(n).as_str()), (Gate::Ask, w), "{n}"); }
+        for (n, w) in [("이제 하기", "이체하기"), ("이 체하기", "이체하기"), ("이세하기", "이체하기"), ("50,000원 이제하기", "50,000원 이체하기"), ("결제하기", "결제하기")] { assert_eq!((p.gate_read(n), p.mend(n).as_str()), (Gate::Ask, w), "{n}"); }
         for n in ["가져오기", "이체", "이제", "모으기 이자", "전체", "입출금 내역", "혜택"] { assert_eq!((p.gate_read(n), p.mend(n).as_str()), (Gate::Free, n), "{n}"); }
     }
 

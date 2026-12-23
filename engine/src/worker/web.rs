@@ -225,9 +225,10 @@ impl Worker {
         let els = self.read(w).ok()?;
         // 알림 창이 떠 있으면 크롬은 그것만 내준다
         if els.iter().filter(|(_, e)| e.useful(false)).count() > 12 { return None; }
-        self.remember(w, &els);
+        let v = View { els, pics: None };
+        self.remember(w, &v);
         self.me.cur = Some(w);
-        Some(self.page(w, &els, false, None, DIFF_LINES))
+        Some(self.page(w, &v, false, None, DIFF_LINES))
     }
 
     // ---- 하기 ----

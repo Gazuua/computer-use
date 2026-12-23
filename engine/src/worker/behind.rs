@@ -138,7 +138,7 @@ impl Worker {
 
     pub(super) fn scroll_behind(&mut self, s: &Step, spot: &Spot, n: i32) -> Option<R<String>> {
         if !self.quiet(s) { return None; }
-        let e = match spot { Spot::El(e) => (**e).clone(), Spot::At(w, x, y) => self.under(*w, *x, *y)? };
+        let e = match spot { Spot::El(e) => (**e).clone(), Spot::At(w, x, y) => self.under(*w, *x, *y)?, Spot::Pic(..) => return None };
         let at = self.uia().ok()?.scroll(&e, n)?;
         self.target(e.hwnd);
         Some(Ok(format!("{n}칸, 위치 {at:.0}%")))

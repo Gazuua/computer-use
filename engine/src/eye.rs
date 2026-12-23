@@ -7,7 +7,10 @@ use windows::core::HSTRING;
 
 type R<T> = Result<T, String>;
 
-pub struct Pic { pub w: usize, pub h: usize, px: Vec<u8> }
+/// `unit`은 글자 크기의 기준이다. 폰은 화면 너비, PC는 배율에 맞춘 값. 보통 글자가 이것의 서른째쯤이다.
+pub struct Pic { pub w: usize, pub h: usize, unit: usize, px: Vec<u8> }
+
+fn gray(bgra: &[u8]) -> Vec<u8> { bgra.as_chunks::<4>().0.iter().map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8).collect() }
 
 /// 사진에서 찾은 글이나 아이콘.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,9 +38,15 @@ impl Pic {
             s.Seek(0)?;
             let d = BitmapDecoder::CreateAsync(&s)?.join()?;
             let px = d.GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore, &BitmapTransform::new()?, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)?.join()?;
-            Ok(Pic { w: d.PixelWidth()? as usize, h: d.PixelHeight()? as usize, px: px.DetachPixelData()?.as_chunks::<4>().0.iter().map(|c| ((c[2] as u32 * 77 + c[1] as u32 * 150 + c[0] as u32 * 29) >> 8) as u8).collect() })
+            Ok(Pic { w: d.PixelWidth()? as usize, h: d.PixelHeight()? as usize, unit: d.PixelWidth()? as usize, px: gray(&px.DetachPixelData()?) })
         })().map_err(no)
     }
+
+    /// PC의 창에서 찍은 것(BGRA). `dpi`는 배율 (100%가 1).
+    pub fn window(bgra: &[u8], w: usize, h: usize, dpi: f64) -> Pic { Pic { w, h, unit: (480.0 * dpi) as usize, px: gray(bgra) } }
+
+    /// 찍는 것을 막은 창은 한 가지 색으로만 나온다.
+    pub fn blank(&self) -> bool { self.px.iter().all(|p| p.abs_diff(self.px[0]) < 3) }
 
     /// 크기를 바꾼다. 줄일 때는 겹치는 칸의 평균, 늘릴 때는 사이를 이어 채운다.
     pub fn sized(&self, nw: usize, nh: usize) -> Pic {
@@ -65,15 +74,15 @@ impl Pic {
                 px.push(((p(a, l) * (1.0 - tx) + p(a, r) * tx) * (1.0 - ty) + (p(b, l) * (1.0 - tx) + p(b, r) * tx) * ty) as u8);
             }
         }
-        Pic { w: nw, h: nh, px }
+        Pic { w: nw, h: nh, unit: (self.unit * nw / self.w.max(1)).max(1), px }
     }
 
     fn at(&self, x: usize, y: usize) -> u8 { self.px[y * self.w + x] }
 
     /// 글자나 아이콘으로 보이는 덩이들. 밝기가 갑자기 바뀌는 곳을 가로로 이어 붙여 찾는다.
     fn blobs(&self) -> Vec<Box4> {
-        let (w, h) = (self.w, self.h);
-        let (join, high) = ((w / 77).max(2), w / 7);
+        let (w, h, u) = (self.w, self.h, self.unit);
+        let (join, high, drop) = ((u / 77).max(2), u / 7, (u / 360).max(1));
         let mut on = vec![false; w * h];
         for y in 0..h - 1 {
             let mut last = usize::MAX;
@@ -91,35 +100,46 @@ impl Pic {
             if !on[i] { continue; }
             on[i] = false;
             todo.push(i);
-            let mut b = [i % w, i / w, i % w, i / w];
+            let (mut b, mut n) = ([i % w, i / w, i % w, i / w], 0);
             while let Some(j) = todo.pop() {
                 let (x, y) = (j % w, j / w);
+                n += 1;
                 b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
                 // 받침처럼 위아래로 떨어진 조각도 한 덩이다
-                for yy in y.saturating_sub(3)..=(y + 3).min(h - 1) { for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                for yy in y.saturating_sub(drop)..=(y + drop).min(h - 1) { for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
                     let k = yy * w + xx;
                     if on[k] { on[k] = false; todo.push(k); }
                 } }
             }
-            if b[3] - b[1] <= high && b[2] - b[0] >= 2 { out.push([b[0], b[1], (b[2] + 2).min(w), (b[3] + 2).min(h)]); }
+            // 속이 빈 것은 단추나 칸의 테두리다
+            let hollow = n * 10 < (b[2] - b[0] + 1) * (b[3] - b[1] + 1) * 3;
+            if b[3] - b[1] <= high && b[2] - b[0] >= 2 { out.push(([b[0], b[1], (b[2] + 2).min(w), (b[3] + 2).min(h)], hollow)); }
         }
-        let mut out = gather(out, w);
-        out.retain(|b| { let (bw, bh) = (b[2] - b[0], b[3] - b[1]); bh >= w / 90 && bh <= high && bw >= w / 180 && bw.max(bh) >= w / 60 });
+        // 테두리 안에 다른 것이 있으면 안의 것만 남긴다. 안이 비었으면 아이콘일 수 있다
+        let inside = |a: &Box4, b: &Box4| b[0] > a[0] + 1 && b[1] > a[1] + 1 && b[2] + 1 < a[2] && b[3] + 1 < a[3] && b[3] - b[1] >= u / 90;
+        let frames: Vec<bool> = out.iter().map(|(a, hollow)| *hollow && a[2] - a[0] > u / 24 && out.iter().any(|(b, _)| inside(a, b))).collect();
+        let out = out.into_iter().zip(frames).filter(|(_, f)| !f).map(|((b, _), _)| b).collect();
+        let mut out = gather(out, u);
+        out.retain(|b| { let (bw, bh) = (b[2] - b[0], b[3] - b[1]); bh >= u / 90 && bh <= high && bw >= u / 180 && bw.max(bh) >= u / 60 });
         out.sort_by_key(|b| (b[1], b[0]));
         out
     }
 
+    /// `ink`가 1보다 작으면 흐린 획을 진하게 한다.
     /// 덩이마다 같은 크기로 한 줄씩 옮겨 적은 종이를 읽는다. 짧은 글은 외따로 있으면 못 읽어서 세 번 되풀이해 적는다.
-    fn read_blobs(&self, blobs: &[Box4], tall: usize, wide: f32) -> R<Vec<([i32; 4], Vec<String>)>> {
+    fn read_blobs(&self, blobs: &[Box4], tall: usize, wide: f32, ink: f32) -> R<Vec<([i32; 4], Vec<String>)>> {
         const WIDE: usize = 1500;
         let line = tall * 18 / 10;
+        // 글자 인식이 받는 가장 큰 크기를 넘지 않게 나눈다
+        let most = 9000 / line;
+        if blobs.len() > most { return blobs.chunks(most).map(|b| self.read_blobs(b, tall, wide, ink)).collect::<R<Vec<_>>>().map(|v| v.concat()); }
         if blobs.is_empty() { return Ok(vec![]); }
-        let mut sheet = Pic { w: WIDE, h: line * blobs.len() + 40, px: vec![255; WIDE * (line * blobs.len() + 40)] };
+        let mut sheet = Pic { w: WIDE, h: line * blobs.len() + 40, unit: WIDE, px: vec![255; WIDE * (line * blobs.len() + 40)] };
         let mut copies = vec![];
         for (n, b) in blobs.iter().enumerate() {
             let (bw, bh) = (b[2].min(self.w) - b[0], b[3].min(self.h) - b[1]);
-            let cut = Pic { w: bw, h: bh, px: (0..bh).flat_map(|y| self.px[(b[1] + y) * self.w + b[0]..(b[1] + y) * self.w + b[0] + bw].iter().copied()).collect() };
-            let k = (tall as f32 / bh as f32).min((WIDE - 60) as f32 / bw as f32).min(3.0);
+            let cut = Pic { w: bw, h: bh, unit: bw, px: (0..bh).flat_map(|y| self.px[(b[1] + y) * self.w + b[0]..(b[1] + y) * self.w + b[0] + bw].iter().copied()).collect() };
+            let k = (tall as f32 / bh as f32).min((WIDE - 60) as f32 / bw as f32).min(5.0);
             let c = cut.sized((bw as f32 * k * wide) as usize, (bh as f32 * k) as usize);
             // 흰 바탕에 검은 글로 맞춘다. 바탕은 테두리에서 가장 흔한 밝기
             let mut seen = [0u32; 32];
@@ -132,6 +152,7 @@ impl Pic {
             for t in 0..times {
                 for y in 0..c.h { for x in 0..c.w {
                     let d = ((c.at(x, y) as i32 - back).abs() * 255 / most - 20).clamp(0, 255);
+                    let d = if ink == 1.0 { d } else { ((d as f32 / 255.0).powf(ink) * 255.0) as i32 };
                     let at = (20 + n * line + (line - c.h) / 2 + y) * WIDE + 30 + t * step + x;
                     if x + 30 + t * step < WIDE { sheet.px[at] = (255 - d) as u8; }
                 } }
@@ -160,8 +181,10 @@ impl Pic {
         })().map_err(no)
     }
 
-    /// 화면을 통째로 읽는다.
+    /// 화면을 통째로 읽는다. 글자가 작으면 키워서 읽는다.
     fn read(&self) -> R<Vec<(String, [i32; 4])>> {
+        let most = 9000 / self.w.max(self.h).max(1);
+        if self.unit < 800 && most >= 2 { return self.sized(self.w * 2, self.h * 2).read().map(|v| v.into_iter().map(|(t, r)| (t, r.map(|x| x / 2))).collect()); }
         let lines = (|| {
             let mut out = vec![];
             for l in ocr(self)? { out.extend(phrases(&l)?); }
@@ -172,11 +195,15 @@ impl Pic {
 
     /// 글과 아이콘을 모두 찾는다. 통째로 읽은 것과 덩이로 읽은 것을 맞대어 더 그럴듯한 쪽을 쓴다.
     pub fn scan(&self) -> R<Vec<Thing>> {
-        // 크기마다 틀리는 글자가 다르다. 셋을 함께 읽어 모은다
+        // 크기마다 틀리는 글자가 다르다. 셋을 함께 읽어 모은다. 어느 셋이 나은지는 글자 크기에 따라 달라 재어서 정했다
+        let ways = if self.unit < 800 { [(26, 1.0, 0.5), (26, 0.85, 1.0), (22, 1.25, 0.75)] } else { [(24, 1.25, 1.0), (46, 0.85, 1.0), (64, 1.0, 1.0)] };
         let blobs = self.blobs();
         let (whole, sheets) = std::thread::scope(|s| {
-            let v: Vec<_> = [(24, 1.25), (46, 0.85), (64, 1.0)].into_iter().map(|(tall, wide)| { let b = &blobs; s.spawn(move || self.read_blobs(b, tall, wide)) }).collect();
-            (self.read(), v.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("사진을 읽지 못함".into()))).collect::<R<Vec<_>>>())
+            // 글이 많은 창은 나눠 읽는다. 60개씩이면 480개도 0.3초 안에 읽는다
+            let part = 60.max(blobs.len().div_ceil(8));
+            let v: Vec<Vec<_>> = ways.into_iter().map(|(tall, wide, ink)| blobs.chunks(part).map(|b| s.spawn(move || self.read_blobs(b, tall, wide, ink))).collect()).collect();
+            let join = |v: Vec<std::thread::ScopedJoinHandle<_>>| v.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("사진을 읽지 못함".into()))).collect::<R<Vec<_>>>().map(|v| v.concat());
+            (self.read(), v.into_iter().map(join).collect::<R<Vec<_>>>())
         });
         let (whole, mut sheets) = (whole?, sheets?);
         let mut used = vec![false; whole.len()];
@@ -184,7 +211,9 @@ impl Pic {
         for (n, b) in blobs.iter().enumerate() {
             let at = b.map(|v| v as i32);
             let mut votes: Vec<(String, usize)> = vec![];
-            let mut vote = |t: String, n: usize| match votes.iter_mut().find(|v| squash(&v.0) == squash(&t)) { Some(v) => v.1 += n, None => votes.push((t, n)) };
+            // 쉼표만 다른 것은 같은 글이다. 쉼표는 놓치기 쉬우니 본 쪽을 믿는다
+            let same = |a: &str, b: &str| squash(a).replace(',', "") == squash(b).replace(',', "");
+            let mut vote = |t: String, n: usize| { let t = won(t); match votes.iter_mut().find(|v| same(&v.0, &t)) { Some(v) => { v.1 += n; if t.matches(',').count() > v.0.matches(',').count() { v.0 = t; } } None => votes.push((t, n)) } };
             for s in &mut sheets { let read = std::mem::take(&mut s[n].1); let n = read.len(); for t in read { vote(t, if n == 1 { 3 } else { 1 }); } }
             for (i, (t, w)) in whole.iter().enumerate() { if shared(&at, w) > 0.6 && shared(w, &at) > 0.6 { used[i] = true; vote(t.clone(), 3); } }
             // 글자 수에 견줘 너무 좁으면 글이 아니라 점이나 선이다
@@ -194,7 +223,7 @@ impl Pic {
             let (text, also) = (votes.next().unwrap_or_default(), votes.collect());
             let (w, h) = (at[2] - at[0], at[3] - at[1]);
             // 글이 아니면서 가늘고 긴 것은 선이다
-            if text.is_empty() && (w.min(h) < self.w as i32 / 70 || w.max(h) > w.min(h) * 4) { continue; }
+            if text.is_empty() && (w.min(h) < self.unit as i32 / 70 || w.max(h) > w.min(h) * 4) { continue; }
             out.push(Thing { text, also, at });
         }
         for (i, (t, at)) in whole.into_iter().enumerate() {
@@ -205,7 +234,7 @@ impl Pic {
 
     /// 누를 자리를 품은 단추의 테두리. 그 자리의 바탕과 같은 밝기로 이어진 곳을 따라간다. 화면 바탕이면 없다.
     pub fn button(&self, x: i32, y: i32) -> Option<[i32; 4]> {
-        let k = (self.w / 360).max(1);
+        let k = (self.unit / 360).max(1);
         let p = self.sized(self.w / k, self.h / k);
         let (x, y) = ((x.max(0) as usize / k).min(p.w - 1), (y.max(0) as usize / k).min(p.h - 1));
         let near = || (y.saturating_sub(8)..(y + 9).min(p.h)).flat_map(|yy| (x.saturating_sub(8)..(x + 9).min(p.w)).map(move |xx| (xx, yy)));
@@ -233,12 +262,14 @@ impl Pic {
         let b = [c(at[0], self.w), c(at[1], self.h), c(at[2], self.w), c(at[3], self.h)];
         if b[2] < b[0] + 4 || b[3] < b[1] + 4 { return None; }
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        let s = Pic { w, h, px: (b[1]..b[3]).flat_map(|y| self.px[y * self.w + b[0]..y * self.w + b[2]].iter().copied()).collect() }.sized(SIDE, SIDE);
+        let s = Pic { w, h, unit: w, px: (b[1]..b[3]).flat_map(|y| self.px[y * self.w + b[0]..y * self.w + b[2]].iter().copied()).collect() }.sized(SIDE, SIDE);
         let mean = s.px.iter().map(|p| *p as f32).sum::<f32>() / s.px.len() as f32;
         let dev = (s.px.iter().map(|p| (*p as f32 - mean).powi(2)).sum::<f32>() / s.px.len() as f32).sqrt();
         if dev < 4.0 { return None; }
-        Some(Stamp { size: [w as f32 / self.w as f32, h as f32 / self.w as f32], px: s.px.iter().map(|p| ((*p as f32 - mean) / dev * 24.0).clamp(-127.0, 127.0) as i8).collect() })
+        Some(Stamp { size: [w as f32 / self.unit as f32, h as f32 / self.unit as f32], px: s.px.iter().map(|p| ((*p as f32 - mean) / dev * 24.0).clamp(-127.0, 127.0) as i8).collect() })
     }
+
+    pub fn same(&self, o: &Pic) -> bool { (self.w, self.h) == (o.w, o.h) && self.px == o.px }
 
     /// 두 사진이 거의 같은지. 움직임이 끝났는지 볼 때 쓴다.
     pub fn still(&self, o: &Pic) -> bool {
@@ -250,7 +281,7 @@ impl Pic {
 
 const SIDE: usize = 24;
 
-/// 아이콘의 모양. 크기는 화면 너비에 견준 것이라 사진 크기가 달라도 맞는다.
+/// 아이콘의 모양. 크기는 글자 크기의 기준에 견준 것이라 사진 크기가 달라도 맞는다.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp { size: [f32; 2], px: Vec<i8> }
 
@@ -314,6 +345,14 @@ pub fn ends_like(t: &str, word: &str) -> bool {
     let (t, n) = (squash(t), squash(word).chars().count());
     let all = t.chars().count();
     all >= n && alike(&t.chars().skip(all - n).collect::<String>(), word)
+}
+
+/// 원에는 소수가 없으니 `50.000원`의 점은 쉼표다.
+fn won(t: String) -> String {
+    if !t.ends_with('원') || !t.contains('.') { return t; }
+    let c: Vec<char> = t.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    (0..c.len()).map(|i| if c[i] == '.' && i > 0 && digit(i - 1) && (1..4).all(|k| digit(i + k)) && !digit(i + 4) { ',' } else { c[i] }).collect()
 }
 
 pub fn squash(t: &str) -> String { t.chars().filter(|c| !c.is_whitespace()).collect() }
@@ -444,17 +483,34 @@ mod tests {
     }
 
     #[test]
+    fn won_has_no_fractions() {
+        for (a, b) in [("50.000원", "50,000원"), ("1.284.900원", "1,284,900원"), ("3.5%", "3.5%"), ("0.0001원", "0.0001원"), ("2026.12.24", "2026.12.24")] { assert_eq!(won(a.into()), b); }
+    }
+
+    #[test]
     fn misread_words_are_the_same_word() {
         for (a, b) in [("이세하기", "이체하기"), ("이제 하기", "이체하기"), ("비일번호", "비밀번호"), ("결세", "결제"), ("승이", "승인")] { assert!(alike(a, b), "{a} {b}"); }
         for (a, b) in [("가져오기", "이체하기"), ("결과", "결제"), ("이자", "이체"), ("주문내역", "주문하기"), ("500원", "50원"), ("", "승인")] { assert!(!alike(a, b), "{a} {b}"); }
     }
 
-    /// 어떻게 읽는지 본다: PC_EYE=파일;파일 cargo test --release bench -- --ignored --nocapture
+    /// PC의 9pt 글자. 셋에 하나는 색이 칠해진 단추 위에 있다.
+    #[test]
+    fn reads_small_letters() {
+        let p = Pic { unit: 480, ..Pic::open(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../tools/pics/pc.png")).unwrap()).unwrap() };
+        let want: Vec<&str> = "받는 분|김철수|이체금액|50,000원|수수료|500원|이체하기|뒤로|보내는 분|이영희|입금계좌|111-22-333333|잔액|최근 거래 내역이 없습니다|가져오기|저장|취소|확인|설정|파일 열기|다음 단계로|주문하기|결제수단|신용카드|배송지 변경|총 결제금액|1,284,900원|2026-12-24|도움말|로그아웃|박지민|최유진|환경 설정|새로 만들기|삭제|인쇄".split('|').collect();
+        assert_eq!(p.blobs().len(), want.len());
+        let v = p.scan().unwrap();
+        let miss: Vec<_> = want.into_iter().filter(|w| !has(&v, w)).collect();
+        assert!(miss.len() <= 2, "못 읽음: {miss:?}");
+    }
+
+    /// 어떻게 읽는지 본다. PC 화면이면 PC_UNIT=480도 준다: PC_EYE=파일;파일 cargo test --release bench -- --ignored --nocapture
     #[test]
     #[ignore]
     fn bench() {
         for f in std::env::var("PC_EYE").unwrap().split(';') {
-            let p = Pic::open(&std::fs::read(f).unwrap()).unwrap();
+            let mut p = Pic::open(&std::fs::read(f).unwrap()).unwrap();
+            if let Ok(u) = std::env::var("PC_UNIT") { p.unit = u.parse().unwrap(); }
             let t = std::time::Instant::now();
             for t in p.scan().unwrap() { println!("   {:?} {:?} {:?}", t.at, t.text, t.also); }
             println!("-- {f} {}ms", t.elapsed().as_millis());

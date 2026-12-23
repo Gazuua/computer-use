@@ -319,7 +319,6 @@ try {
   check('찍기를 막은 앱은 까닭을 알리고 누르지 않음', o.includes('찍기를 막음') && (await poke([540, 2150])).includes('볼 수 없음') && world.sent === 1, o);
   world.bank = '';
   check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
-  check('PC에서는 as를 안 받음', (await go({ hover: 'e1', as: 'a', in: 'w1' })).out.includes('폰에서만'));
   }
   back.stop();
 } finally {

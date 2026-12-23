@@ -41,6 +41,9 @@ fn grab(w: Hwnd) -> Result<(Vec<u8>, usize, usize), String> {
     }
 }
 
+/// 창을 찍어 글을 읽을 수 있게.
+pub fn picture(w: Hwnd) -> Result<crate::eye::Pic, String> { grab(w).map(|(px, cw, ch)| crate::eye::Pic::window(&px, cw, ch, crate::win::zoom(w))) }
+
 /// 화면에서 이 자리에 보이는 그대로 (BGRA). 창 위에 뜬 목록까지 담긴다. 사용자가 폰에서 직접 볼 때만 쓴다.
 pub fn screen(r: RECT) -> Result<Vec<u8>, String> {
     let (w, h) = (r.right - r.left, r.bottom - r.top);

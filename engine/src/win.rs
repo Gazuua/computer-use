@@ -123,6 +123,22 @@ pub fn work_area() -> (RECT, f64) {
 }
 
 /// 잠금 화면이 떠 있는지. 그동안에는 보이지도 눌리지도 않는다.
+/// 스스로 찍히지 않게 해 둔 창인지.
+pub fn hides(w: Hwnd) -> bool {
+    let mut how = 0;
+    unsafe { GetWindowDisplayAffinity(h(w), &mut how) }.is_ok() && how != 0
+}
+
+/// 제목 줄과 테두리를 뺀 창의 속. 화면의 자리로.
+pub fn body(w: Hwnd) -> Option<RECT> {
+    let (mut c, mut at) = (RECT::default(), POINT::default());
+    unsafe { GetClientRect(h(w), &mut c).ok()?; ClientToScreen(h(w), &mut at).ok().ok()?; }
+    (c.right > 0 && c.bottom > 0).then(|| RECT { left: at.x, top: at.y, right: at.x + c.right, bottom: at.y + c.bottom })
+}
+
+/// 창이 있는 모니터의 배율. 100%가 1
+pub fn zoom(w: Hwnd) -> f64 { unsafe { GetDpiForWindow(h(w)) }.max(96) as f64 / 96.0 }
+
 pub fn locked() -> bool {
     match unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) } {
         Ok(d) => { let _ = unsafe { CloseDesktop(d) }; false }
@@ -258,12 +274,12 @@ pub fn web_view(w: Hwnd, width: i32, height: i32) -> Option<RECT> {
     }).find(fits);
     if inner.is_some() { return inner; }
     // 새로 연 탭에는 안쪽 창이 없기도 하다. 폭이 창과 같으면 옆 패널이 없는 것이니 페이지는 창 아래쪽에 붙어 있다
-    let (mut c, mut at) = (RECT::default(), POINT::default());
-    unsafe { GetClientRect(h(w), &mut c).ok()?; ClientToScreen(h(w), &mut at).ok().ok()?; }
-    let top = c.bottom - height;
+    let c = body(w)?;
+    let (wide, tall) = (c.right - c.left, c.bottom - c.top);
+    let top = tall - height;
     // 위쪽 줄(탭·주소·북마크)이라기에 너무 높으면 아래에 개발자 도구가 있는 것이다
     let bar = 260 * unsafe { GetDpiForWindow(h(w)) }.max(96) as i32 / 96;
-    ((c.right - width).abs() <= 4 && (0..=bar).contains(&top)).then(|| RECT { left: at.x, top: at.y + top, right: at.x + width, bottom: at.y + c.bottom })
+    ((wide - width).abs() <= 4 && (0..=bar).contains(&top)).then(|| RECT { left: c.left, top: c.top + top, right: c.left + width, bottom: c.bottom })
 }
 
 /// 열린 창 목록. 위에 있는 창부터.
