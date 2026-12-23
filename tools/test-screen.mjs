@@ -177,6 +177,14 @@ try {
   await shoot('hand-tab');
   await js('[...document.querySelectorAll(".big")].find((b) => b.textContent === "PC 화면 열기").click()');
   check('내가 먼저 열기', (await calls())[0]?.[1] === '');
+  await js(`pcHand(true, ""); fake.value = [{ id: 'w77', title: 'Claude', sub: 'claude', on: false }]; fake.push({ head: { s: 0, e: '「화면」에서 볼 창을 고르세요', pick: true }, jpg: new Uint8Array() })`);
+  await sleep(150);
+  await shoot('hand-pick');
+  check('크롬이 꺼져 있으면 목록부터', (await js('document.querySelectorAll(".rv-row").length')) === 1 && (await js('document.querySelector(".rv-note").textContent')).includes('고르세요'));
+  await js('document.querySelector(".rv-dim").click()');
+  await js(`fake.push({ head: { s: 0, e: '「화면」에서 볼 창을 고르세요', pick: true }, jpg: new Uint8Array() })`);
+  await sleep(900);
+  check('닫은 목록을 다시 띄우지 않음', !(await js('!!document.querySelector(".rv-sheet")')));
   await js('pcHand(false, "PC가 잠겨 있음")');
   check('못 열면 까닭을 보여 줌', (await js('document.getElementById("toast").textContent')) === 'PC가 잠겨 있음' && !(await js('!!document.querySelector(".rv")')));
 } catch (e) { bad++; console.log('FAIL', e.stack); } finally { await c.stop(); server.close(); }

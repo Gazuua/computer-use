@@ -236,6 +236,9 @@ try {
 $f = New-Object Windows.Forms.Form -Property @{ Text='pc-hand-app'; Width=420; Height=300; StartPosition='Manual'; Location='600,200' }
 $t = New-Object Windows.Forms.TextBox -Property @{ Top=20; Left=20; Width=200; UseSystemPasswordChar=$true }; $f.Controls.Add($t)
 $b = New-Object Windows.Forms.Button -Property @{ Text='인증'; Top=60; Left=20; Width=160; Height=40 }; $b.Add_Click({ $f.Text = 'pc-hand-app ' + $t.Text.Length; }); $f.Controls.Add($b)
+$c = New-Object Windows.Forms.Button -Property @{ Text='약관'; Top=120; Left=20; Width=160; Height=40 }; $f.Controls.Add($c)
+$c.Add_Click({ $script:g = New-Object Windows.Forms.Form -Property @{ Text='pc-hand-child'; Width=300; Height=200; StartPosition='Manual'; Location='650,250' }
+  $script:q = New-Object Windows.Forms.Timer -Property @{ Interval=1500 }; $script:q.Add_Tick({ $script:q.Stop(); $script:g.Close() }); $script:q.Start(); $script:g.Show() })
 $k = New-Object Windows.Forms.Timer -Property @{ Interval=40000 }; $k.Add_Tick({ $f.Close() }); $k.Start(); [void]$f.ShowDialog()`;
   kids.push(spawn('pwsh', ['-NoProfile', '-Command', form], { stdio: 'ignore' }));
   await until(async () => (await pc('look')).out.includes('pc-hand-app'), 8000);
@@ -252,9 +255,46 @@ $k = New-Object Windows.Forms.Timer -Property @{ Interval=40000 }; $k.Add_Tick({
   await p3.send({ t: 'tap', x: 100, y: 112, v: p3.st.v });
   f = await p3.see((x) => x.t === 'pc-hand-app 5', 3000);
   check('앱에서 쓰고 누름', f.t === 'pc-hand-app 5', f.t);
+  await p3.send({ t: 'tap', x: 100, y: 172, v: p3.st.v });
+  f = await p3.see((x) => x.t === 'pc-hand-child', 3000);
+  check('고른 앱이 띄운 창은 따라감', f.t === 'pc-hand-child', f.t);
+  f = await p3.see((x) => x.t === 'pc-hand-app 5', 4000);
+  check('그 창이 닫히면 돌아옴', f.t === 'pc-hand-app 5', f.t);
+
+  // 고르지 않은 앱이 앞에 뜸
+  const seen = path.join(tmp, 'else-front');
+  kids.push(spawn('pwsh', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms
+$u = Add-Type -PassThru -Name U -Namespace T -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();'
+$f = New-Object Windows.Forms.Form -Property @{ Text='pc-hand-else'; Width=420; Height=300; StartPosition='Manual'; Location='620,220' }
+$f.Add_Shown({ $u::mouse_event(1, 0, 0, 0, [UIntPtr]::Zero); [void]$u::SetForegroundWindow($f.Handle); if ($u::GetForegroundWindow() -eq $f.Handle) { Set-Content '${seen}' 1 } })
+$k = New-Object Windows.Forms.Timer -Property @{ Interval=20000 }; $k.Add_Tick({ $f.Close() }); $k.Start(); [void]$f.ShowDialog()`], { stdio: 'ignore' }));
+  const titles = new Set(), end = Date.now() + 8000;
+  let late = 0;
+  while (Date.now() < end && !(late && Date.now() > late)) { const x = await p3.see(() => true, 150); if (x.t) titles.add(x.t); if (!late && fs.existsSync(seen)) late = Date.now() + 1200; }
+  check('다른 앱이 앞에 떠도 안 보여 줌', late && [...titles].every((t) => t === 'pc-hand-app 5'), [late, [...titles]]);
+  await p3.whole();
+  await p3.send({ t: 'tap', x: 100, y: 64, v: p3.st.v }, { t: 'text', s: 'de' }, { t: 'tap', x: 100, y: 112, v: p3.st.v });
+  f = await p3.see((x) => x.t === 'pc-hand-app 7', 3000);
+  check('보던 앱을 이어서 누름', f.t === 'pc-hand-app 7', f.t);
   await p3.send({ t: 'end', ok: false });
   check('그만두기', (await pc('wait', p3.code)).out.includes('하지 않고 닫음'));
   lap('앱');
+
+  // 크롬이 꺼져 있을 때
+  await c.cdp('Browser.close').catch(() => {});
+  await until(async () => (await pc('status')).out.includes('크롬 연결 안 됨'), 5000);
+  await act({ focus: 'pc-hand-app' });
+  const p4 = new Phone(JSON.parse((await ask('POST', '/api/hand', {})).j.text));
+  r = await p4.open(me);
+  f = await p4.frame();
+  check('맨 앞 창을 마음대로 열지 않음', r.j.ok && f.pick && f.e?.includes('고르세요') && !f.jpg.length && !f.t, [r.j, { ...f, jpg: f.jpg?.length }]);
+  check('고르기 전에는 입력도 안 됨', !(await p4.send({ t: 'text', s: 'x' })).ok && !(await p4.send({ t: 'tap', x: 5, y: 5, v: 0 })).ok);
+  l = (await p4.send({ t: 'list' })).value;
+  r = await p4.send({ t: 'go', to: pick('pc-hand-app') });
+  f = await p4.see((x) => x.t?.includes('pc-hand-app'));
+  check('고른 창을 보여 줌', r.ok && f.t === 'pc-hand-app 7' && f.jpg.length, [r, f.t]);
+  await p4.send({ t: 'end', ok: true });
+  lap('크롬 없이');
 } catch (e) { bad++; console.log('FAIL', e.stack); } finally {
   for (const k of kids) k.kill();
   await c.stop();

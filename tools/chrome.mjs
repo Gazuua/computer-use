@@ -35,6 +35,7 @@ export async function start({ headless = true, tag = 'test', policy = 'stop_on_m
   if (headless) args.unshift('--headless=new');
   const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', args, { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   kids.push(chrome);
+  chrome.stdio[3].on('error', () => {}); // 시험이 크롬을 먼저 닫기도 한다
   const waits = new Map();
   let n = 0, rest = '';
   chrome.stdio[4].on('data', (d) => {

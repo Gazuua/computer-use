@@ -35,6 +35,7 @@ const LONG: usize = 2000;
 const TALL: f64 = 1200.0;
 const KEYS: [&str; 13] = ["enter", "backspace", "tab", "shift+tab", "esc", "delete", "up", "down", "left", "right", "pageup", "pagedown", "ctrl+a"];
 const GONE: &str = "원격 화면이 끝남";
+const PICK: &str = "「화면」에서 볼 창을 고르세요";
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -92,6 +93,8 @@ pub enum Aim {
     /// 크롬이 부르는 탭 번호
     Tab(i64),
     Win(Hwnd),
+    /// 사용자가 목록에서 고른다. 고르기 전에는 아무것도 찍지 않는다
+    Pick,
     /// 열려 있던 화면을 이어서 (앱이 꺼졌다 켜짐)
     Same,
 }
@@ -110,9 +113,12 @@ struct Live {
     keys: Keys,
     /// 폰에서 그림이 들어갈 자리의 폭과 높이
     size: (f64, f64),
+    /// 보고 있는 창. 아직 고르지 않았으면 0
     main: AtomicIsize,
-    /// 시작할 때 이미 있던 창. 사용자가 고르지 않은 앱은 보지도 누르지도 않는다
+    /// 시작할 때 이미 있던 창
     known: Mutex<HashSet<Hwnd>>,
+    /// 사용자가 고른 앱(프로세스). 다른 앱의 창은 새로 떠도 보지도 누르지도 않는다
+    apps: Mutex<HashSet<u32>>,
     popped: Mutex<Vec<Popped>>,
     view: Mutex<View>,
     focus: Arc<AtomicU64>,
@@ -187,7 +193,7 @@ impl Hand {
         let size = (size.0.clamp(280.0, 1000.0), size.1.clamp(280.0, 1400.0));
         let now = || Mutex::new(Instant::now());
         let mut l = Live {
-            sid: o.card.code.clone(), card: o.card, keys, size, main: AtomicIsize::new(0), known: Mutex::default(), popped: Mutex::default(),
+            sid: o.card.code.clone(), card: o.card, keys, size, main: AtomicIsize::new(0), known: Mutex::default(), apps: Mutex::default(), popped: Mutex::default(),
             view: Mutex::default(), focus, probe, seen: now(), touched: now(), held: AtomicBool::new(false), over: AtomicBool::new(false),
         };
         match (o.aim, old) {
@@ -195,12 +201,13 @@ impl Hand {
                 l.card = old.card.clone();
                 l.main = AtomicIsize::new(old.main.load(SeqCst));
                 l.known = Mutex::new(std::mem::take(&mut lock(&old.known)));
+                l.apps = Mutex::new(std::mem::take(&mut lock(&old.apps)));
                 l.popped = Mutex::new(std::mem::take(&mut lock(&old.popped)));
             }
             (aim, old) => {
                 if let Some(old) = old { self.put_back(&old); self.desk.close(old.card.clone(), "완료", true, "사용자가 다른 화면을 엶".into()); }
                 *lock(&l.known) = win::all().into_iter().collect();
-                let aim = if aim == Aim::Same { self.seen_tab()? } else { aim };
+                let aim = if aim == Aim::Same { self.seen_tab().unwrap_or(Aim::Pick) } else { aim };
                 if let Err(e) = self.show(&l, &aim) { self.put_back(&l); return Err(e); }
             }
         }
@@ -261,12 +268,12 @@ impl Hand {
 
     fn show(&self, l: &Live, aim: &Aim) -> R<()> {
         match aim {
-            Aim::Win(w) => { win::activate(*w)?; l.main.store(*w, SeqCst); }
+            Aim::Win(w) => { win::activate(*w)?; Self::hold(l, *w); }
             Aim::Tab(id) => {
                 let v = self.link.call("pop", json!({ "tab": id, "box": Self::frame_box(l), "css": l.size.0 }), Duration::from_secs(8))?;
                 self.caught(l, *id, v)?;
             }
-            Aim::Same => {}
+            Aim::Pick | Aim::Same => {}
         }
         *lock(&l.touched) = Instant::now();
         Ok(())
@@ -282,7 +289,7 @@ impl Hand {
             if let Some(w) = win::list().into_iter().find(|w| w.app == "chrome" && !known.contains(&w.hwnd) && !mine.contains(&w.hwnd)) {
                 win::activate(w.hwnd)?;
                 if let Some(p) = lock(&l.popped).last_mut() { p.hwnd = w.hwnd; }
-                l.main.store(w.hwnd, SeqCst);
+                Self::hold(l, w.hwnd);
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(40));
@@ -290,12 +297,28 @@ impl Hand {
         Err("크롬 창을 찾지 못함".into())
     }
 
+    fn hold(l: &Live, w: Hwnd) {
+        l.main.store(w, SeqCst);
+        lock(&l.apps).insert(win::pid_of(w));
+    }
+
+    /// 보고 누를 수 있는 창인지: 고른 창, 고른 앱이 새로 띄운 창, 새로 뜬 크롬 창.
+    fn ours(l: &Live, w: Hwnd) -> bool {
+        let main = l.main.load(SeqCst);
+        if main == 0 || w == 0 { return false; }
+        if w == main { return true; }
+        if lock(&l.known).contains(&w) { return false; }
+        let apps = lock(&l.apps);
+        apps.contains(&win::pid_of(w)) || win::owners(w).into_iter().any(|o| apps.contains(&win::pid_of(o))) || win::is_browser(w)
+    }
+
     /// 지금 보여 줄 창. 사용자가 고른 창, 거기서 새로 뜬 창, 누른 뒤에 앞으로 온 크롬만.
     fn front(&self, l: &Live) -> R<Hwnd> {
         let (f, main) = (win::foreground(), l.main.load(SeqCst));
-        if f != 0 && f == main { return Ok(f); }
+        if main == 0 { return Err(PICK.into()); }
+        if f == main { return Ok(f); }
         if win::usable(f) {
-            let fresh = !lock(&l.known).contains(&f);
+            let fresh = Self::ours(l, f);
             if fresh && !win::is_browser(f) { return Ok(f); }
             // 로그인 단추가 브라우저를 열거나 링크가 새 탭으로 열렸다. 그 탭도 폰에 맞춘다
             if win::is_browser(f) && (fresh || lock(&l.touched).elapsed() < Duration::from_secs(20)) {
@@ -314,10 +337,9 @@ impl Hand {
         }
         if win::usable(main) { win::activate(main)?; return Ok(main); }
         // 보던 창이 닫혔다. 여기서 뜬 다른 창이 있으면 그리로
-        let known = lock(&l.known).clone();
         let next = lock(&l.popped).iter().rev().map(|p| p.hwnd).find(|w| win::usable(*w))
-            .or_else(|| win::list().into_iter().find(|w| !w.minimized && !known.contains(&w.hwnd)).map(|w| w.hwnd)).ok_or("창이 닫힘")?;
-        l.main.store(next, SeqCst);
+            .or_else(|| win::list().into_iter().find(|w| !w.minimized && Self::ours(l, w.hwnd)).map(|w| w.hwnd)).ok_or("창이 닫힘")?;
+        Self::hold(l, next);
         win::activate(next)?;
         Ok(next)
     }
@@ -341,7 +363,7 @@ impl Hand {
                 Ok(None) => {}
                 Err(e) if l.over.load(SeqCst) => return Err(if e.is_empty() { GONE.into() } else { GONE.to_string() }),
                 Err(e) if e == "창이 닫힘" => { self.finish(&l, "완료", true, "창이 닫혀 끝남. look으로 확인하세요"); return Err(GONE.into()); }
-                Err(e) => return Ok(l.keys.seal("frame", &pack(&json!({ "s": since, "e": e }), &[]))),
+                Err(e) => return Ok(l.keys.seal("frame", &pack(&json!({ "s": since, "e": e, "pick": l.main.load(SeqCst) == 0 }), &[]))),
             }
             std::thread::sleep(Duration::from_millis(30));
             if l.over.load(SeqCst) { return Err(GONE.into()); }
@@ -402,15 +424,14 @@ impl Hand {
     fn spot(&self, l: &Live, x: f64, y: f64, id: u64) -> R<(i32, i32)> {
         let v = lock(&l.view);
         if v.id != id || v.w == 0 { return Err("화면이 바뀜".into()); }
-        let f = win::foreground();
-        if f != l.main.load(SeqCst) && lock(&l.known).contains(&f) { return Err("화면이 바뀜".into()); }
+        if !Self::ours(l, win::foreground()) { return Err("화면이 바뀜".into()); }
         let k = (v.at.right - v.at.left) as f64 / v.w as f64;
         Ok((v.at.left + (x.clamp(0.0, v.w as f64 - 1.0) * k) as i32, v.at.top + (y.clamp(0.0, v.h as f64 - 1.0) * k) as i32))
     }
 
     fn play(&self, l: &Arc<Live>, e: Event) -> R<Value> {
         if STOP.load(SeqCst) { return Err("정지 상태".into()); }
-        let keyboard = || { let f = win::foreground(); if f != 0 && (f == l.main.load(SeqCst) || !lock(&l.known).contains(&f)) { Ok(()) } else { Err("화면이 바뀜".to_string()) } };
+        let keyboard = || if Self::ours(l, win::foreground()) { Ok(()) } else { Err("화면이 바뀜".to_string()) };
         if !matches!(e, Event::List | Event::End { .. }) { *lock(&l.touched) = Instant::now(); }
         match e {
             Event::Tap { x, y, v } => {

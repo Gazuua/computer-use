@@ -7,8 +7,8 @@ impl Worker {
         if Phone::load(&self.phone).is_none() { return Err("등록된 폰이 없음. 사용자가 PC에서 직접 해야 함".into()); }
         let (aim, place) = match target {
             None if self.hand.busy() => (Aim::Same, "이어서".to_string()),
-            // 크롬이 꺼져 있어도 창은 고를 수 있어야 한다
-            None => (self.hand.seen_tab().or_else(|e| win::list().iter().find(|w| w.front).map(|w| Aim::Win(w.hwnd)).ok_or(e))?, "PC 화면".into()),
+            // 크롬이 꺼져 있으면 폰에서 고른다. 맨 앞에 있는 창을 마음대로 열지 않는다
+            None => (self.hand.seen_tab().unwrap_or(Aim::Pick), "PC 화면".into()),
             Some(t) => match self.tab_spec(t)? {
                 Some(n) => {
                     let v = self.chrome("tabs", serde_json::json!({}))?;

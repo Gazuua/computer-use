@@ -7,7 +7,7 @@ const Hand = (() => {
   let root = null, on = false, turn = 0, seq = 0;
   let v = {}, area, cv, note, title, field, sheet, webOnly = [];
   let k = 1, base = 1, ox = 0, oy = 0, tall = 0, touchY = null; // 그림의 배율과 자리
-  let keys = '', wide = false; // keys: 'auto' = 글 칸을 눌러 떴다 · 'hand' = 내가 띄웠다
+  let keys = '', wide = false, picked = false; // picked: 고를 목록을 한 번 띄웠다 · keys: 'auto' = 글 칸을 눌러 떴다 · 'hand' = 내가 띄웠다
 
   // ---- 보내기 ----
   const asks = new Map();
@@ -44,7 +44,12 @@ const Hand = (() => {
   const inside = (p) => p.x >= 0 && p.y >= 0 && p.x < cv.width && p.y < cv.height;
 
   async function show(h, jpg) {
-    if (h.e) { note.textContent = h.e; await wait(700); return; }
+    if (h.e) {
+      note.textContent = h.e;
+      if (h.pick && !picked) { picked = true; list(); }
+      await wait(700);
+      return;
+    }
     note.textContent = '';
     if (!h.w) return;
     const bmp = jpg.byteLength ? await createImageBitmap(new Blob([jpg], { type: 'image/jpeg' })) : null;
@@ -244,7 +249,7 @@ const Hand = (() => {
     const tool = (ic, name, fn, web) => { const b = btn('', fn, icon(ic), name); if (web) { b.disabled = true; webOnly.push(b); } return b; };
     const key = (name, fn) => { const b = btn('btn', fn, name); b.onpointerdown = (e) => e.preventDefault(); return b; }; // 누르는 동안 자판이 내려가지 않게
     webOnly = [];
-    v = {}; seq = 0; keys = ''; wide = false; touchY = null; mode = ''; pts.clear();
+    v = {}; seq = 0; keys = ''; wide = picked = false; touchY = null; mode = ''; pts.clear();
     cv = $('canvas');
     cv.width = cv.height = 0;
     note = $('p', 'rv-note', '여는 중');

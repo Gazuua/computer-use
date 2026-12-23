@@ -286,6 +286,17 @@ pub fn popups(target: Hwnd) -> Vec<Hwnd> {
     out
 }
 
+/// `w`가 딸려 있는 창들. 앱이 부른 안내 창이나 인증 창은 부른 창에 딸려 뜬다.
+pub fn owners(w: Hwnd) -> Vec<Hwnd> {
+    let mut out = vec![];
+    let mut cur = w;
+    while out.len() < 8 && let Ok(o) = unsafe { GetWindow(h(cur), GW_OWNER) } && !o.is_invalid() {
+        cur = o.0 as Hwnd;
+        out.push(cur);
+    }
+    out
+}
+
 pub fn foreground() -> Hwnd {
     unsafe { GetForegroundWindow().0 as Hwnd }
 }
