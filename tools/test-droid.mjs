@@ -90,7 +90,9 @@ class Phone {
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 const world = {
   at: 'home', log: [], text: { 10: '' }, focus: 0, paid: 0, locked: false, price: '총 결제금액 12,000원', rows: ['우유 1L', '식빵'], next: 100,
-  roll: 3, plain: false,
+  plain: false, off: 0, pushed: [],
+  stuck: false, // 밀었다고 답하고 그대로인 앱
+  nest: false, // 바깥 틀은 제목만 접고 목록은 안쪽에 있는 앱
   row(n, name, price) { return [{ i: n, p: 1, c: 'LinearLayout', b: [0, 300 + n * 10, 1000, 380 + n * 10], f: this.plain ? 'c' : 'ci' }, { i: n + 1, p: -1, c: 'TextView', t: name, b: [0, 300 + n * 10, 900, 330 + n * 10], f: '' }, { i: n + 2, p: -1, c: 'TextView', t: price, b: [0, 340 + n * 10, 900, 370 + n * 10], f: '' }]; },
   nodes() {
     const edit = (i, h, y, f = '') => ({ i, p: 0, c: 'EditText', h, t: f.includes('P') ? undefined : this.text[i] || undefined, b: [0, y, 1000, y + 80], f: 'cE' + f + (this.focus === i ? 'f' : '') });
@@ -101,7 +103,8 @@ const world = {
     if (this.at === 'pay') return [box, words(20, '받는 분', 10), words(21, '김철수', 50), words(22, this.price, 100), btn(23, '결제하기', 200), btn(24, '매도주문', 300)];
     if (this.at === 'pin') return [box, words(30, '비밀번호 여섯 자리를 입력하세요', 10), ...Array.from({ length: 10 }, (_, n) => btn(31 + n, String(n), 100 + n * 100))];
     const out = [box, { i: 3, p: 0, c: 'RecyclerView', b: [0, 300, 1000, 1500], f: 'S' }];
-    this.rows.forEach((r, k) => { const at = out.length; out.push(...this.row(40 + k * 10, r, '2,900원').map((n, i) => (i ? { ...n, p: at } : n))); });
+    if (this.nest) out[0] = { ...box, i: 4, f: 'S' };
+    this.rows.forEach((r, k) => { const at = out.length; out.push(...this.row(40 + k * 10, r, '2,900원').map((n, i) => ({ ...n, p: i ? at : n.p, b: n.b.map((v, q) => (q % 2 ? v - this.off * 60 : v)) }))); });
     return [...out, edit(10, '검색', 10), edit(11, '메모', 100), edit(12, '카드 번호', 200), edit(13, '비밀', 1600, 'P'), btn(14, '주문서로', 1700), { i: 15, p: 0, c: 'ImageButton', v: 'cart', b: [900, 1800, 1000, 1900], f: 'c' }];
   },
   press(i) {
@@ -113,14 +116,14 @@ const world = {
     const pkg = this.at === 'home' ? 'com.home.test' : this.at === 'approve' ? 'io.github.gazuua.pcapprove' : 'com.shop.test';
     if (j.op === 'state') return { pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', locked: this.locked };
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
-    if (j.op === 'tree') return this.at === 'approve' ? { w: 1000, h: 2000, pkg, hidden: true } : { w: 1000, h: 2000, pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', title: '', roll: this.at === 'home' ? 1 : this.roll, nodes: this.nodes() };
+    if (j.op === 'tree') return this.at === 'approve' ? { w: 1000, h: 2000, pkg, hidden: true } : { w: 1000, h: 2000, pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', title: '', nodes: this.nodes() };
     if (j.op === 'act') return this.press(j.node);
     if (j.op === 'touch') { this.touched = j; const [x, y] = j.path[0], hit = this.nodes().filter((n) => n.f.includes('c') && n.i !== 1 && x >= n.b[0] && x < n.b[2] && y >= n.b[1] && y < n.b[3])[0]; if (hit && j.path.length === 1) this.press(hit.i); return null; }
     if (j.op === 'write') { this.focus = j.node; this.text[j.node] = (j.add ? this.text[j.node] || '' : '') + j.text; return this.text[j.node]; }
     if (j.op === 'type') { this.text[this.focus] = (this.text[this.focus] || '') + j.text; return null; }
     if (j.op === 'key') { this.key = j.key; if (j.key === 'home') this.at = 'home'; if (j.key === 'enter') this.rows = [`${this.text[10]} 가`, `${this.text[10]} 나`]; return null; }
-    if (j.op === 'scroll') { if (j.node !== null && j.node !== this.roll) throw new Error('그 요소가 화면에서 사라짐. look을 다시 하세요'); this.scrolled = j; return Math.min(j.pages, 2); }
-    if (j.op === 'open') { if (!['가게', 'com.shop.test'].includes(j.what)) throw new Error('그런 앱이 없음: ' + j.what); this.at = this.back || 'shop'; this.back = null; return { pkg: 'com.shop.test', app: '가게' }; }
+    if (j.op === 'scroll') { this.pushed.push(j.finger ? 'f' : j.node); if (this.nest && j.node === 4) { this.off = j.down && !this.off ? 1 : !j.down && this.off === 1 ? 0 : this.off; return 1; } if (this.nest && !j.down && this.off < 2) return 0; if (j.node !== null && j.node !== (this.at === 'home' ? 1 : 3)) throw new Error('그 요소가 화면에서 사라짐. look을 다시 하세요'); this.scrolled = j; if (this.stuck && !j.finger) return 1; const to = Math.min(Math.max(this.off + (j.down ? 1 : -1), 0), 2), went = to !== this.off; this.off = to; return went || j.finger ? 1 : 0; }
+    if (j.op === 'open') { if (!['가게', 'com.shop.test'].includes(j.what)) throw new Error('그런 앱이 없음: ' + j.what); this.at = this.back || 'shop'; this.back = null; this.off = 0; return { pkg: 'com.shop.test', app: '가게' }; }
     if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5, black: false }, blob: JPG };
     return null;
   },
@@ -172,7 +175,19 @@ try {
   world.text[12] = '9999888877776666';
   check('카드 칸에 든 글은 안 보임', !(await pc('look', 'phone')).out.includes('9999'));
   o = (await go({ scroll: 'phone', amount: 9 })).out;
-  check('밀기', world.scrolled.node === 3 && world.scrolled.pages === 3 && world.scrolled.down && o.includes('2화면. 끝까지 옴'), o);
+  check('밀기', world.scrolled.node === 3 && world.scrolled.down && world.off === 2 && o.includes('2화면. 끝까지 옴'), o);
+  o = (await go({ scroll: 'phone', amount: -9 })).out;
+  check('맨 위에서는 손가락으로 더 당기지 않음', world.off === 0 && !world.scrolled.finger && o.includes('2화면. 끝까지 옴'), o);
+  world.stuck = true;
+  o = (await go({ scroll: 'phone', amount: 3 })).out;
+  check('밀었다면서 그대로면 손가락으로 밂', world.off === 1 && world.scrolled.finger && /scroll: 1화면$/m.test(o), o);
+  world.stuck = false; world.nest = true; world.off = 0; world.pushed = []; await pc('look', 'phone');
+  o = (await go({ scroll: 'phone', amount: 6 })).out;
+  check('틀이 두 겹이면 바깥 다음에 안쪽', /scroll: 2화면$/m.test(o) && world.pushed.join() === '4,4,3', o + world.pushed);
+  world.pushed = [];
+  o = (await go({ scroll: 'phone', amount: -6 })).out;
+  check('올라갈 때는 안쪽부터', /scroll: 2화면$/m.test(o) && world.pushed.join() === '3,3,4', o + world.pushed);
+  world.nest = false; world.off = 0; await pc('look', 'phone');
   world.at = 'home'; await pc('look', 'phone');
   o = (await go({ open: '가게', in: 'phone' }, { scroll: 'phone' })).out;
   check('앱을 바꾼 바로 뒤에도 그 앱의 목록을 밀기', o.includes('2 scroll: 1화면') && world.scrolled.node === 3, o);

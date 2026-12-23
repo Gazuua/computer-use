@@ -165,7 +165,6 @@ class Hands : AccessibilityService() {
         val out = JSONObject().put("w", r.width()).put("h", r.height()).put("pkg", pkg).put("app", label(pkg)).put("title", top?.title?.toString().orEmpty())
         if (pkg in HIDDEN) return out.put("hidden", true)
         val list = JSONArray()
-        val roll = LongArray(2) // 가장 큰 목록의 번호와 넓이
         for (w in windows) {
             when (w.type) {
                 AccessibilityWindowInfo.TYPE_INPUT_METHOD -> { out.put("ime", true); continue }
@@ -175,9 +174,8 @@ class Hands : AccessibilityService() {
             }
             val root = w.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID) ?: continue
             if (root.packageName?.toString() in HIDDEN) continue
-            walk(root, -1, list, roll, 0)
+            walk(root, -1, list, 0)
         }
-        if (roll[1] > 0) out.put("roll", roll[0])
         return out.put("nodes", list)
     }
 
@@ -187,7 +185,7 @@ class Hands : AccessibilityService() {
         return i
     }
 
-    private fun walk(n: AccessibilityNodeInfo, parent: Int, list: JSONArray, roll: LongArray, depth: Int) {
+    private fun walk(n: AccessibilityNodeInfo, parent: Int, list: JSONArray, depth: Int) {
         if (list.length() >= MOST || depth > 80 || !n.isVisibleToUser) return
         val f = StringBuilder()
         fun flag(on: Boolean, c: Char) { if (on) f.append(c) }
@@ -200,19 +198,17 @@ class Hands : AccessibilityService() {
         if (f.isNotEmpty() || !text.isNullOrBlank() || !n.contentDescription.isNullOrBlank()) {
             flag(n.isChecked, 'K'); flag(n.isPassword, 'P'); flag(!n.isEnabled, 'D'); flag(n.isFocused, 'f'); flag(n.isSelected, 's'); flag(n.isShowingHintText, 'T')
             val b = Rect().also(n::getBoundsInScreen)
-            val id = id(n)
-            val o = JSONObject().put("i", id).put("f", f.toString()).put("b", JSONArray(intArrayOf(b.left, b.top, b.right, b.bottom)))
+            val o = JSONObject().put("i", id(n)).put("f", f.toString()).put("b", JSONArray(intArrayOf(b.left, b.top, b.right, b.bottom)))
                 .put("c", n.className?.toString()?.substringAfterLast('.').orEmpty())
             fun put(k: String, v: CharSequence?) { if (!v.isNullOrBlank()) o.put(k, v.take(2000).toString()) }
             if (parent >= 0) o.put("p", parent)
             put("t", text); put("d", n.contentDescription); put("h", n.hintText); put("s", n.stateDescription)
             put("r", n.extras?.getCharSequence("AccessibilityNodeInfo.roleDescription")); put("v", n.viewIdResourceName?.substringAfterLast('/'))
             if (range != null && range.max > range.min) put("g", "${((range.current - range.min) * 100 / (range.max - range.min)).roundToInt()}%")
-            if (n.isScrollable) { val area = b.width().toLong() * b.height(); if (area > roll[1]) { roll[0] = id; roll[1] = area } }
             me = list.length()
             list.put(o)
         }
-        for (i in 0 until n.childCount) walk(n.getChild(i) ?: continue, me, list, roll, depth + 1)
+        for (i in 0 until n.childCount) walk(n.getChild(i) ?: continue, me, list, depth + 1)
     }
 
     private fun node(id: Long): AccessibilityNodeInfo {
@@ -279,9 +275,13 @@ class Hands : AccessibilityService() {
         var went = 0
         repeat(a.getInt("pages")) {
             if (a.optBoolean("finger")) {
-                val (from, to) = (b.top + b.height() * 3 / 4) to (b.top + b.height() / 4)
-                pill.yield(b.centerX(), from)
-                gesture(listOf(StrokeDescription(line(b.centerX(), if (down) from else to, b.centerX(), if (down) to else from), 0, 350)))
+                val (low, high) = (b.top + b.height() * 3 / 4) to (b.top + b.height() / 4)
+                val (y, y2) = if (down) low to high else high to low
+                pill.yield(b.centerX(), y)
+                // 떼기 전에 잠깐 멈춘다. 그냥 떼면 목록이 미끄러져 몇 줄을 건너뛴다
+                val first = StrokeDescription(line(b.centerX(), y, b.centerX(), y2), 0, 350, true)
+                gesture(listOf(first))
+                gesture(listOf(first.continueStroke(line(b.centerX(), y2, b.centerX(), y2 + 1), 0, 150, false)))
             } else if (n?.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) != true) return went
             went++
             Thread.sleep(350)

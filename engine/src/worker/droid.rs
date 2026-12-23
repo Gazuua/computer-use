@@ -32,7 +32,7 @@ impl Item {
 }
 
 #[derive(Default)]
-struct Screen { app: String, pkg: String, title: String, keyboard: bool, roll: Option<u64>, items: Vec<Item> }
+struct Screen { app: String, pkg: String, title: String, keyboard: bool, rolls: Vec<u64>, items: Vec<Item> }
 
 #[derive(Default)]
 pub(super) struct Mob {
@@ -86,7 +86,7 @@ fn elements(v: &Value) -> Vec<Item> {
     // 줄 전체를 누르는 설정 화면: 스위치는 눌리지 않고 켜짐만 알린다
     let mark: Vec<Option<usize>> = (0..nodes.len()).map(|i| (is(&nodes[i], 'k') && !is(&nodes[i], 'c')).then(|| above(i, &press)).flatten()).collect();
     let live: Vec<bool> = (0..nodes.len()).map(|i| is(&nodes[i], 'E') || press(i) || is(&nodes[i], 'R') || is(&nodes[i], 'k') && mark[i].is_none()).collect();
-    let label = |i: usize| { let t = s(&nodes[i], "t"); if t.is_empty() || is(&nodes[i], 'E') { s(&nodes[i], "d") } else { t } };
+    let label = |i: usize| { let t = s(&nodes[i], "t"); if t.is_empty() || is(&nodes[i], 'E') || is(&nodes[i], 'R') { s(&nodes[i], "d") } else { t } }; // 막대의 글은 값이다
     let (mut inner, mut on, mut busy) = (vec![Vec::<String>::new(); nodes.len()], vec![None; nodes.len()], vec![false; nodes.len()]);
     let mut owner = vec![None; nodes.len()];
     for i in 0..nodes.len() {
@@ -148,6 +148,35 @@ fn elements(v: &Value) -> Vec<Item> {
     out
 }
 
+/// 화면을 밀 때 쓸 틀. 가장 큰 것과, 그 안에서 반 넘게 차지하는 것들을 바깥부터.
+fn rolls(v: &Value) -> Vec<u64> {
+    let Some(nodes) = v["nodes"].as_array() else { return vec![] };
+    let area = |i: usize| { let b = |k: usize| nodes[i]["b"][k].as_i64().unwrap_or(0); (b(2) - b(0)) * (b(3) - b(1)) };
+    let all: Vec<usize> = (0..nodes.len()).filter(|i| nodes[*i]["f"].as_str().is_some_and(|f| f.contains('S'))).collect();
+    let Some(most) = all.iter().map(|i| area(*i)).max() else { return vec![] };
+    let inside = |mut i: usize, top: usize| { while let Some(p) = nodes[i]["p"].as_u64().map(|p| p as usize).filter(|p| *p < i) { if p == top { return true; } i = p; } false };
+    let mut out: Vec<usize> = vec![];
+    for i in all { if out.last().map_or(area(i) == most, |o| area(i) * 2 > most && inside(i, *o)) { out.push(i); } }
+    out.into_iter().filter_map(|i| nodes[i]["i"].as_u64()).collect()
+}
+
+/// 목록이 그쪽으로 밀렸는지. 그대로 있는 머리줄과 아래 단추는 치지 않고, 목록 안의 것이 자리를 옮겼거나 반 넘게 새것인지 본다.
+/// 제목이 다시 펴지며 거꾸로 움직이는 앱이 있어 방향도 본다.
+fn moved(was: &[Item], now: &[Item], down: bool) -> bool {
+    let list = |v: &[Item]| -> Vec<(String, [i32; 4])> { v.iter().filter(|e| e.roll.is_some()).map(|e| (e.line.clone(), e.at)).collect() };
+    let (was, now) = (list(was), list(now));
+    let mut steps: Vec<i32> = vec![];
+    for (l, at) in &now {
+        let mut old = was.iter().filter(|(w, _)| w == l);
+        // 화면 끝에 걸린 것은 잘려 보여서 한쪽 끝만 움직인다
+        if let (Some((_, b)), None) = (old.next(), old.next()) { steps.push([at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0)); }
+    }
+    let went: Vec<bool> = steps.iter().filter(|d| d.abs() > 8).map(|d| (*d < 0) == down).collect();
+    if !went.is_empty() { return went.iter().filter(|w| **w).count() * 2 > went.len(); }
+    let stay = now.iter().filter(|(l, _)| was.iter().any(|(w, _)| w == l)).count();
+    stay * 2 < now.len()
+}
+
 fn seen(els: &[(u32, Item)]) -> Vec<Seen<'_>> {
     els.iter().map(|(_, e)| Seen { kind: e.kind, name: &e.name, value: &e.value, line: &e.line }).collect()
 }
@@ -203,7 +232,7 @@ impl Worker {
             let n = *self.mob.refs.entry(e.node).or_insert_with(|| { let n = self.next_ref; self.next_ref += 1; n });
             out.push((n, e.clone()));
         }
-        self.mob.now = Screen { app: s("app"), pkg: s("pkg"), title: s("title"), keyboard: v["ime"] == true, roll: v["roll"].as_u64(), items };
+        self.mob.now = Screen { app: s("app"), pkg: s("pkg"), title: s("title"), keyboard: v["ime"] == true, rolls: rolls(&v), items };
         Ok(out)
     }
 
@@ -398,6 +427,40 @@ impl Worker {
         self.droid("touch", json!({ "path": path, "ms": ms, "times": times, "hold": hold })).map(|_| ())
     }
 
+    /// 몇 화면 밀렸는지. 밀었다고 답하고 그대로인 앱이 있어 정말 움직였는지 보고, 안 되면 손가락으로 민다.
+    /// 틀이 여러 겹이면 내려갈 때는 바깥부터(제목이 먼저 접힌다), 올라갈 때는 안쪽부터.
+    fn droid_scroll(&mut self, on: &On, down: bool, pages: u32, finger: bool) -> R<u32> {
+        let order = |w: &Self| -> Vec<u64> {
+            let main = &w.mob.now.rolls;
+            let mut ids = match on { On::El(e) => e.roll.filter(|r| !main.contains(r)).map_or_else(|| if e.roll.is_some() { main.clone() } else { vec![] }, |r| vec![r]), _ => main.clone() };
+            if !down { ids.reverse(); }
+            ids
+        };
+        let push = |w: &Self, id: Option<u64>, finger: bool| w.droid("scroll", json!({ "node": id, "down": down, "pages": 1, "finger": finger }));
+        let mut ids = order(self);
+        let (mut at, mut lied, mut again) = (if finger { ids.len() } else { 0 }, finger || ids.is_empty(), true);
+        for went in 0..pages {
+            halted()?;
+            loop {
+                let was = self.mob.now.items.clone();
+                let by = at >= ids.len();
+                // 맨 위에서 손가락으로 더 당기면 새로고침이 된다. 모두 더 못 간다고 했으면 거기까지
+                if by && !down && !lied { return Ok(went); }
+                let v = match push(self, if by { ids.last().copied() } else { Some(ids[at]) }, by) {
+                    // 그사이 목록이 새로 만들어졌다
+                    Err(e) if again && e.contains("사라짐") && matches!(on, On::Screen) => { again = false; self.droid_read(true)?; ids = order(self); at = 0; continue }
+                    r => r?,
+                };
+                self.droid_read(false)?;
+                if moved(&was, &self.mob.now.items, down) { break; }
+                if by { return Ok(went); }
+                lied |= v.as_u64() != Some(0);
+                at += 1;
+            }
+        }
+        Ok(pages)
+    }
+
     fn droid_do(&mut self, s: &Step, on: On) -> R<String> {
         // 사진의 좌표는 그 자리의 요소로 이름을 알아내 같은 승인을 받는다
         let (el, spot) = match &on {
@@ -446,17 +509,10 @@ impl Worker {
             // PC의 세 칸이 폰의 한 화면쯤이다
             let n = s.amount.unwrap_or(3).clamp(-60, 60);
             let pages = n.unsigned_abs().div_ceil(3).max(1);
-            let go = |w: &Self, id: Option<u64>| w.droid("scroll", json!({ "node": id, "down": n >= 0, "pages": pages, "finger": s.mouse || id.is_none() }));
-            let v = match &on {
-                On::El(e) => go(self, e.roll)?,
-                _ => {
-                    // 막 연 앱은 가라앉은 다음에. 그래도 그사이 목록이 새로 만들어졌으면 한 번 더
-                    self.droid_read(self.mob.seen.is_empty())?;
-                    match go(self, self.mob.now.roll) { Err(e) if e.contains("사라짐") => { self.droid_read(true)?; go(self, self.mob.now.roll)? } r => r? }
-                }
-            };
-            let went = v.as_u64().unwrap_or(0);
-            return Ok(if went < pages as u64 { format!("{went}화면. 끝까지 옴") } else { format!("{went}화면") });
+            // 막 연 앱은 가라앉은 다음에
+            if matches!(on, On::Screen) { self.droid_read(self.mob.seen.is_empty())?; }
+            let went = self.droid_scroll(&on, n >= 0, pages, s.mouse)?;
+            return Ok(if went < pages { format!("{went}화면. 끝까지 옴") } else { format!("{went}화면") });
         }
         if s.set.is_some() || s.r#type.is_some() && el.is_some() {
             let e = need("넣기")?;
@@ -556,7 +612,7 @@ mod tests {
             { "i": 5, "c": "EditText", "h": "메모", "t": "우유", "b": [0, 200, 1000, 300], "f": "cEf" },
             { "i": 6, "c": "EditText", "h": "카드 번호", "t": "1234", "b": [0, 300, 1000, 400], "f": "cE" },
             { "i": 7, "c": "EditText", "t": "••••", "b": [0, 400, 1000, 500], "f": "cEP" },
-            { "i": 8, "c": "SeekBar", "d": "소리", "g": "40%", "b": [0, 500, 1000, 600], "f": "R" },
+            { "i": 8, "c": "SeekBar", "t": "12792", "d": "소리", "g": "40%", "b": [0, 500, 1000, 600], "f": "R" },
         ]);
         assert_eq!(lines(v), ["check \"알림\" [켜짐]", "edit \"검색어 입력\"", "edit \"메모\" = \"우유\" [포커스]", "edit \"카드 번호\" [비밀번호]", "edit [비밀번호]", "slider \"소리\" = \"40%\""]);
     }
@@ -579,6 +635,30 @@ mod tests {
         // 말한 종류가 있으면 그것만 본다
         assert_eq!(one(&p("button \"검색\""), &[el("item", "검색"), el("button", "검색")]), Ok(1));
         assert!(one(&p("item \"검색\""), &[el("button", "검색"), el("button", "검색")]).is_err());
+    }
+
+    #[test]
+    fn frames_to_scroll_from_the_outside() {
+        let n = |i: u64, p: Option<u64>, h: i64, f: &str| json!({ "i": i, "p": p, "b": [0, 0, 100, h], "f": f });
+        assert_eq!(rolls(&json!({ "nodes": [n(9, None, 50, "S"), n(1, None, 200, "S"), n(2, Some(1), 200, ""), n(3, Some(2), 180, "S"), n(4, Some(3), 60, "S")] })), [1, 3]);
+        assert!(rolls(&json!({ "nodes": [n(1, None, 200, "c")] })).is_empty());
+    }
+
+    #[test]
+    fn knows_when_a_list_moved() {
+        let el = |line: &str, y: i32, roll: Option<u64>| Item { line: line.into(), at: [0, y, 100, y + 50], roll, ..Item::default() };
+        let page = |names: &[&str], from: i32, clock: &str| -> Vec<Item> {
+            let list = names.iter().enumerate().map(|(i, n)| el(n, from + i as i32 * 50, Some(1)));
+            [el(clock, 0, None)].into_iter().chain(list).collect()
+        };
+        let was = page(&["가", "나", "다"], 100, "12:40");
+        assert!(!moved(&was, &page(&["가", "나", "다"], 100, "12:41"), true));
+        assert!(!moved(&was, &page(&["가", "나 (새 글)", "다"], 100, "12:40"), true));
+        assert!(moved(&was, &page(&["나", "다", "라"], 100, "12:40"), true));
+        assert!(!moved(&was, &page(&["나", "다", "라"], 100, "12:40"), false));
+        assert!(!moved(&was, &page(&["가", "나"], 160, "12:40"), true) && moved(&was, &page(&["가", "나"], 160, "12:40"), false));
+        assert!(moved(&was, &page(&["라", "마", "바"], 100, "12:40"), true));
+        assert!(!moved(&[], &[], true));
     }
 
     #[test]
