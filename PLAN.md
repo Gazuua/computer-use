@@ -1,4 +1,4 @@
-# PC·브라우저 통합 조작 프로그램 기획안 (12차, 2026-12-23)
+# PC·브라우저 통합 조작 프로그램 기획안 (13차, 2026-12-23)
 
 ## 목표
 
@@ -141,7 +141,7 @@ print(look())
 - 비밀번호 칸과 매매 버튼에서 멈추고, 이체 버튼에서 승인을 받는 것은 Claude의 판단이 아니라 엔진 코드로 막는다.
 - 멈출 때 받는 사람·금액·수수료를 화면에서 읽어 보여 준다.
 - 은행 보안 프로그램은 우회하지 않는다. 자동 입력을 막는 은행이면 그 칸은 직접 입력한다.
-- PC뱅킹이 없고 디버깅이 켜진 폰을 막는 은행은 폰 화면을 조작하지 않는다. 앱의 「입출금내역 내보내기」로 메일에 온 엑셀을 PC에서 정리한다 (사용자 결정 2026-12-23).
+- 은행 거래내역을 모아 정리하는 기능은 만들지 않는다 (사용자 결정 2026-12-23).
 
 ## 공통 안전장치
 
@@ -234,10 +234,9 @@ Claude: pc hand t3 "로그인" → 폰 알림 → 지문 → 창이 폰에 뜸 �
 | 1. 엔진 | Windows 앱 `look`·`do`, 승인·정지·기록, 관리자 상시 실행 | 메모장·탐색기·설정·카카오톡(발송 직전까지) 조작 |
 | 2. 크롬 확장 (끝) | 페이지 읽기, 클릭, 입력, 탭, MCP | 평소 프로필에서 자주 쓰는 사이트 3곳 조작 |
 | 3. 통합 (끝) | 앱과 웹을 넘나드는 `do`, `commands/` | 웹 표 → 엑셀을 명령 하나로. 현재 방식과 시간·호출 수 비교 |
-| 4. 금융 | 메일로 온 거래내역 엑셀 정리 | 은행 1곳의 거래내역을 표 하나로 모으기 |
-| 5. 독립 앱 | 단축키로 부르는 창 + Claude API | Claude Code 없이 동작 |
+| 4. 독립 앱 | 단축키로 부르는 창 + Claude API | Claude Code 없이 동작 |
 
-API 요금은 5단계부터 든다. Opus 5.6으로 30번 왕복하는 작업에 약 $1로 어림한다. 3단계에서 실측해 고친다.
+API 요금은 4단계부터 든다. Opus 5.6으로 30번 왕복하는 작업에 약 $1로 어림한다. 3단계에서 실측해 고친다.
 
 ## 나중에 할 것
 
@@ -260,4 +259,4 @@ API 요금은 5단계부터 든다. Opus 5.6으로 30번 왕복하는 작업에 
 - [권한이 높은 창에 입력 제한 (SendInput)](https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-sendinput)
 - [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
 - [은행 키보드 보안 안내 (우리은행)](https://spot.wooribank.com/pot/Dream?withyou=CQSCT0018)
-- [브라우저·컴퓨터 도구 SDK](https://platform.claude.com/docs/en/agents-and-tools/tool-use/browser-use-sdk) (5단계)
+- [브라우저·컴퓨터 도구 SDK](https://platform.claude.com/docs/en/agents-and-tools/tool-use/browser-use-sdk) (4단계)
