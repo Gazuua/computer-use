@@ -7,18 +7,25 @@ use crate::proto::Lines;
 const LONG: Duration = Duration::from_secs(300);
 /// 적지 않았을 때의 바퀴 수
 const ROUNDS: u32 = 10;
+/// 한 번에 닫는 창의 수. 넘으면 닫는 단추가 아니다
+const SHUTS: u32 = 3;
 
 fn first(l: &Option<Lines>) -> String { l.as_ref().and_then(|l| l.all().first().cloned()).unwrap_or_default() }
 
 impl Worker {
+    /// 멈췄을 때도 그때까지 누른 것을 알린다.
     pub(super) fn repeat(&mut self, s: &Step) -> R<String> {
+        let mut done = vec![];
+        self.rounds(s, &mut done).map_err(|e| if done.is_empty() { e } else { format!("{e}. 그 전에 누른 것 {}", tally(&done, "").trim_end_matches(". ")) })
+    }
+
+    /// `done`에는 나온 것 하나마다 그 옆의 글까지 적는다. 두 번 누르지 않는다.
+    fn rounds(&mut self, s: &Step, done: &mut Vec<Vec<String>>) -> R<String> {
         let inner = s.repeat.as_deref().unwrap_or_default();
         if inner.iter().any(|q| lane::place(q).is_some_and(|l| l != self.lane)) { return Err("repeat 안에는 PC나 폰 가운데 한쪽의 단계만 적으세요".into()); }
         if s.each.is_some() && self.lane != Lane::Phone { return Err("each는 아직 폰에서만 됨".into()); }
         let (t, max) = (Instant::now(), s.max.unwrap_or(ROUNDS));
         let home = if self.lane == Lane::Phone { self.droid_app()? } else { String::new() };
-        // 나온 것 하나마다 그 옆의 글까지 기억해 두 번 누르지 않는다
-        let mut done: Vec<Vec<String>> = vec![];
         for n in 0..=max {
             halted()?;
             if t.elapsed() > LONG { return Err(format!("{}분이 지나 멈춤. {n}번 함", LONG.as_secs() / 60)); }
@@ -27,7 +34,7 @@ impl Worker {
             self.arrive(s, &home, n > 0)?;
             if n == max { break; }
             if let Some(spec) = &s.each {
-                let Some(name) = self.droid_next(s, spec, &mut done)? else { return Ok(tally(&done, "더 없음")) };
+                let Some(name) = self.droid_next(s, spec, done)? else { return Ok(tally(done, "더 없음")) };
                 self.record("click", &Ok(format!("{}바퀴 {name}", n + 1)));
             }
             for (i, q) in inner.iter().enumerate() {
@@ -38,7 +45,7 @@ impl Worker {
         }
         match &s.until {
             Some(_) => Err(format!("{max}번 해도 {}이(가) 나타나지 않음", first(&s.until))),
-            None if s.each.is_some() => Ok(tally(&done, "max까지만 함")),
+            None if s.each.is_some() => Ok(tally(done, "max까지만 함")),
             None => Ok(format!("{max}번")),
         }
     }
@@ -51,15 +58,17 @@ impl Worker {
     /// 뜬 창을 닫고, `on`의 화면인지 본다. `left`면 누르고 나갔다 온 것이라 스스로 돌아온다.
     fn arrive(&mut self, s: &Step, home: &str, left: bool) -> R<()> {
         let Some(on) = &s.on else { return self.clear(s).map(|_| ()) };
-        let (mut wait, mut why) = (if left { 0 } else { 3000 }, None);
+        let (mut wait, mut why, mut shut) = (if left { 0 } else { 3000 }, None, 0);
         for tries in 0..=3 {
             let t = Instant::now();
             loop {
                 halted()?;
                 // 화면이 넘어가는 중에는 읽지 못할 수 있다
                 let here = self.any_there(on, &s.r#in).unwrap_or_else(|e| { why = Some(e); false });
-                // 들어간 곳에 아직 있으면 거기 있는 단추는 건드리지 않는다
-                let closed = (here || !left || tries > 0) && self.clear(s)?;
+                // 나갔다 왔으면 돌아온 것이 보일 때만 닫는다. 들어간 곳에도 같은 말의 단추가 있을 수 있다
+                let closed = (here || !left) && self.clear(s)?;
+                shut += closed as u32;
+                if shut > SHUTS { return Err(format!("{} 단추를 {SHUTS}번 눌러도 닫히지 않음", first(&s.clear))); }
                 if here && !closed { return Ok(()); }
                 if t.elapsed() >= Duration::from_millis(wait) { break; }
                 sleep(120);
@@ -86,11 +95,13 @@ impl Worker {
 
     /// 뜬 창을 닫아 가며 기다린다.
     fn appears(&mut self, s: &Step, until: &Lines, ms: u64) -> R<bool> {
-        let (t, limit) = (Instant::now(), Duration::from_millis(ms.min(60_000)));
+        let (t, limit, mut shut) = (Instant::now(), Duration::from_millis(ms.min(60_000)), 0);
         loop {
             halted()?;
             match self.any_there(until, &s.r#in) { Ok(true) => return Ok(true), Err(e) if t.elapsed() >= limit => return Err(e), _ => {} }
             let closed = self.clear(s)?;
+            shut += closed as u32;
+            if shut > SHUTS { return Err(format!("{} 단추를 {SHUTS}번 눌러도 닫히지 않음", first(&s.clear))); }
             if t.elapsed() >= limit && !closed { return Ok(false); }
             sleep(120);
         }

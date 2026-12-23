@@ -564,7 +564,7 @@ impl Worker {
         let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
         let (want, only, not, on) = (pick(spec)?, picks(&s.beside)?, picks(&s.except)?, picks(&s.on)?);
         let mut last = false;
-        for _ in 0..SCREENS {
+        for n in 0..SCREENS {
             let tall = self.me.mob.now.tall;
             let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
                 if !on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
@@ -579,6 +579,8 @@ impl Worker {
                     return Ok(Some(name.join(" ")));
                 }
                 Err(e) if e == "없음" => {}
+                // 밀어 내려오다 목록을 지나쳤다
+                Err(e) if e == AWAY && n > 0 => return Ok(None),
                 Err(e) => return Err(e),
             }
             if last { return Ok(None); }
