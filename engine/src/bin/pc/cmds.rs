@@ -22,21 +22,48 @@ pub fn saved_file(name: &str) -> Option<PathBuf> {
     [Some(saved::dir()), dir()].into_iter().flatten().map(|d| d.join(format!("{name}.json"))).find(|p| p.is_file())
 }
 
-/// (이름, 첫 줄 설명). `_`로 시작하는 파일은 함께 쓰는 도우미라 뺀다.
-pub fn list() -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = vec![];
+pub struct Cmd { pub name: String, pub about: String, usage: String, places: Vec<String>, last: u64 }
+
+impl Cmd {
+    pub fn old(&self) -> bool { saved::is_old(self.last) }
+}
+
+/// 최근에 쓴 것부터. `_`로 시작하는 파일은 함께 쓰는 도우미라 뺀다.
+pub fn list() -> Vec<Cmd> {
+    let mut v: Vec<Cmd> = vec![];
     for p in [Some(saved::dir()), dir()].into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()) {
         let (Some(name), Some(kind)) = (p.file_stem().and_then(|n| n.to_str()), p.extension().and_then(|x| x.to_str())) else { continue };
-        if name.starts_with(['_', '.']) || v.iter().any(|(n, _)| n == name) { continue; }
-        let text = match kind {
-            "py" => about(&std::fs::read_to_string(&p).unwrap_or_default()),
-            "json" => Saved::load(&p).map(|s| if s.about.is_empty() { s.usage(name) } else { format!("{}: {}", s.about, s.usage(name)) }).unwrap_or_else(|e| e),
+        if name.starts_with(['_', '.']) || v.iter().any(|c| c.name == name) { continue; }
+        let (about, usage, places) = match kind {
+            "py" => (about(&std::fs::read_to_string(&p).unwrap_or_default()), format!("pc {name}"), vec![]),
+            "json" => match Saved::load(&p) {
+                Ok(s) => (if s.about.is_empty() { s.usage(name) } else { format!("{}: {}", s.about, s.usage(name)) }, s.usage(name), s.places()),
+                Err(e) => (e, format!("pc {name}"), vec![]),
+            },
             _ => continue,
         };
-        v.push((name.to_string(), text));
+        // 사람이 만들어 넣은 파이썬은 숨기지 않는다
+        let last = if kind == "py" { u64::MAX } else { saved::last_used(name, &p) };
+        v.push(Cmd { name: name.into(), about, usage, places, last });
     }
-    v.sort();
+    v.sort_by(|a, b| b.last.cmp(&a.last).then(a.name.cmp(&b.name)));
     v
+}
+
+/// 지금 보는 앱이나 사이트에 저장한 명령이 있으면 알려 주는 한 줄. `text`는 `look`이나 `do`의 답.
+pub fn hint(text: &str) -> Option<(String, String)> {
+    let place = text.lines().filter_map(saved::place_in).next_back()?;
+    here(&place).map(|l| (place, l))
+}
+
+fn here(place: &str) -> Option<String> {
+    let v: Vec<String> = list().into_iter().filter(|c| c.places.iter().any(|p| p == place) && !c.old()).take(8).map(|c| c.usage.trim_start_matches("pc ").to_string()).collect();
+    (!v.is_empty()).then(|| format!("저장한 명령: {}", v.join(" · ")))
+}
+
+/// 같은 곳을 다루는 다른 명령들.
+pub fn beside(name: &str, places: &[String]) -> Vec<String> {
+    list().into_iter().filter(|c| c.name != name && c.places.iter().any(|p| places.contains(p))).take(8).map(|c| c.about).collect()
 }
 
 fn about(src: &str) -> String {

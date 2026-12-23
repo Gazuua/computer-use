@@ -15,7 +15,8 @@ pc wait <번호>               폰에서 승인할 때까지 기다렸다가 결
 pc hand <창> \"할 일\"        로그인·캡차·인증처럼 사용자가 직접 할 일을 폰의 원격 화면으로 넘김
 pc shot <창> [파일.png]
 pc save                      최근에 해낸 단계를 다시 쓸 수 있는 모양으로 보여 줌
-pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\", \"args\", \"steps\"} JSON). 파일이 없으면 지금 내용을 보여 줌
+pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\", \"args\", \"steps\"} JSON). 파일이 없으면 지금 내용을 보여 줌.
+                             그 앱을 look하면 함께 나옴. 60일 안 쓰면 이름만 나옴. steps를 비워 저장하면 치움
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
 pc reload                    고친 크롬 확장을 다시 읽음
 pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
@@ -60,7 +61,7 @@ fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
     let file = cmds::saved_file(name)?;
     let t = std::time::Instant::now();
     Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps })).and_then(|(r, _)| {
-        if r.ok { Ok(format!("{name}: 됨 ({:.1}초)", t.elapsed().as_secs_f64())) } else { Err(r.text) }
+        if r.ok { pc_engine::saved::mark_used(name); Ok(format!("{name}: 됨 ({:.1}초)", t.elapsed().as_secs_f64())) } else { Err(r.text) }
     }))
 }
 
@@ -69,9 +70,14 @@ fn save(name: Option<&str>, body: Option<Saved>) -> Result<String, String> {
     match (name, body) {
         (None, _) => send(&Request::Recent).and_then(|(r, _)| if r.ok { Ok(r.text) } else { Err(r.text) }),
         (Some(n), None) => cmds::saved_file(n).ok_or_else(|| format!("저장한 명령이 없음: {n}")).and_then(|f| std::fs::read_to_string(f).map_err(|e| e.to_string())),
+        (Some(n), Some(s)) if s.steps.is_empty() => Saved::remove(n).map(|_| format!("치움: {n} (되살리려면 {n}.bak을 {n}.json으로)")),
         (Some(n), Some(s)) => {
             if OWN.contains(&n) || cmds::dir().is_some_and(|d| d.join(format!("{n}.py")).exists()) { return Err(format!("이미 쓰는 이름: {n}")); }
-            s.save(n).map(|f| format!("저장함: {} -> {}", s.usage(n), f.display()))
+            let had = cmds::saved_file(n).is_some();
+            let mut t = s.save(n).map(|f| format!("{}: {} -> {}", if had { "고쳐 저장함" } else { "저장함" }, s.usage(n), f.display()))?;
+            let near = cmds::beside(n, &s.places());
+            if !had && !near.is_empty() { t += &format!("\n같은 곳의 다른 명령. 하는 일이 겹치면 하나로 합치세요 (치울 때는 steps를 비워 저장):\n- {}", near.join("\n- ")); }
+            Ok(t)
         }
     }
 }
@@ -152,7 +158,9 @@ fn main() {
             println!("{HELP}");
             let more = cmds::list();
             if !more.is_empty() { println!("\n추가 기능 ({})", cmds::dir().unwrap_or_default().display()); }
-            for (n, about) in more { println!("pc {n:<10} {about}"); }
+            for c in more.iter().filter(|c| !c.old()) { println!("pc {:<10} {}", c.name, c.about); }
+            let old: Vec<&str> = more.iter().filter(|c| c.old()).map(|c| c.name.as_str()).collect();
+            if !old.is_empty() { println!("오래 안 쓴 것: {}", old.join(" · ")); }
             return;
         }
     };
@@ -162,5 +170,7 @@ fn main() {
         println!("{} -> {path}", res.text);
         return;
     }
-    if res.ok { println!("{}", res.text) } else { fail(res.text) }
+    if !res.ok { fail(res.text) }
+    println!("{}", res.text);
+    if let Request::Look { window: Some(_), .. } = &req && let Some((_, l)) = res.text.lines().next().and_then(cmds::hint) { println!("{l}"); }
 }

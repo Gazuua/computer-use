@@ -42,7 +42,61 @@ fn percent(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// `https://www.a.test:80/b` -> `a.test:80`. 앞의 www는 있으나 없으나 같은 곳으로 본다.
+fn site(s: &str) -> String {
+    let s = s.split_once("://").map_or(s, |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("").to_lowercase();
+    s.strip_prefix("www.").map(str::to_string).unwrap_or(s)
+}
+
+/// `look`과 `do`의 답에 적힌 창이나 탭의 줄이 어디인지: `w1 notepad "제목"`, `t2 chrome "제목" a.test [앞]`
+pub fn place_in(line: &str) -> Option<String> {
+    let (n, rest) = line.split_once(' ')?;
+    if !is_number(n) || n.starts_with('e') { return None; }
+    let (app, _) = rest.split_once(" \"")?;
+    if n.starts_with('w') { return Some(app.to_lowercase()); }
+    let host = rest.rsplit_once("\" ")?.1.split(' ').next()?;
+    (!host.is_empty()).then(|| site(host))
+}
+
+fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
+
+/// 명령마다 마지막으로 쓴 때(초).
+fn used() -> std::collections::BTreeMap<String, u64> {
+    std::fs::read_to_string(dir().join("_used.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn mark_used(name: &str) {
+    let mut m = used();
+    m.insert(name.into(), now());
+    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("_used.json"), json(&m)));
+}
+
+/// 마지막으로 쓰거나 고친 때.
+pub fn last_used(name: &str, file: &Path) -> u64 {
+    let made = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    used().get(name).copied().unwrap_or(0).max(made)
+}
+
+/// 이만큼 안 쓴 명령은 이름만 보여 준다. 지우지는 않는다.
+pub fn is_old(last: u64) -> bool { now().saturating_sub(last) > 60 * 24 * 3600 }
+
 impl Saved {
+    /// 어느 앱과 사이트의 명령인지. 적힌 창과 주소에서 알아낸다.
+    pub fn places(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for (k, v) in self.steps.iter().flatten() {
+            for s in words(v) {
+                let p = match k.as_str() {
+                    "open" if s.starts_with("http") => Some(site(s)),
+                    k if PLACES.contains(&k) => Pick::parse(s).and_then(|p| p.place()).map(|p| site(&p)),
+                    _ => None,
+                };
+                if let Some(p) = p.filter(|p| !p.is_empty() && !p.contains('{') && !out.contains(p)) { out.push(p); }
+            }
+        }
+        out
+    }
+
     pub fn load(file: &Path) -> Result<Saved, String> {
         let s = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
         serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("{} 형식 오류: {e}", file.display()))
@@ -123,6 +177,13 @@ impl Saved {
         Ok(file)
     }
 
+    /// 치운다. 되살릴 수 있게 `.bak`으로 남긴다. 저장소에 든 것은 건드리지 않는다.
+    pub fn remove(name: &str) -> Result<(), String> {
+        let file = dir().join(format!("{name}.json"));
+        if !file.is_file() { return Err(format!("이 PC에 저장한 명령이 아님: {name}")); }
+        std::fs::rename(&file, dir().join(format!("{name}.bak"))).map_err(|e| e.to_string())
+    }
+
     /// 사람이 읽고 고치기 좋게 한 단계를 한 줄로.
     pub fn text(&self) -> String {
         let steps: Vec<String> = self.steps.iter().map(|s| format!("    {}", json(s))).collect();
@@ -161,6 +222,18 @@ mod tests {
             (&[], r#"[{"key":"enter","type":"a"}]"#, "하나"), (&[], r#"[{"key":"enter","unless":["button \"a\"","e3"]}]"#, "번호 e3"),
         ] { let e = made(args, steps).check().unwrap_err(); assert!(e.contains(why), "{steps}: {e}"); }
         assert!(made(&["글"], r#"[{"click":"button \"전송\""},{"type":"{글}","into":"edit = \"\""}]"#).check().is_ok());
+    }
+
+    #[test]
+    fn knows_where_it_belongs() {
+        let s = made(&["글"], r#"[{"open":"https://www.shop.test/?q={글}"},{"click":"button \"a\"","in":"KakaoTalkUI \"홍길동\"","unless":["chrome \"*\" = \"mail.test\"","edit = \"\""]},{"close":"{글}"}]"#);
+        let mut p = s.places();
+        p.sort();
+        assert_eq!(p, ["kakaotalkui", "mail.test", "shop.test"]);
+        for (l, p) in [("w1 KakaoTalkUI \"카카오톡\" [앞]", Some("kakaotalkui")), ("t4 chrome \"말 \"따옴표\" 글\" www.shop.test [앞]", Some("shop.test")), ("t2 chrome \"a\" 127.0.0.1:80", Some("127.0.0.1:80")), ("e3 button \"a\"", None), ("1 click: \"a\" 누름", None), ("", None)] {
+            assert_eq!(place_in(l).as_deref(), p, "{l}");
+        }
+        assert!(is_old(1) && !is_old(now()) && !is_old(now() - 59 * 24 * 3600));
     }
 
     #[test]

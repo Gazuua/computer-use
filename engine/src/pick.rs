@@ -86,6 +86,11 @@ impl Pick {
 
     pub fn is_element(&self) -> bool { KINDS.contains(&self.kind.as_str()) }
     pub fn counted(&self) -> bool { self.nth.is_some() }
+    /// 어느 앱이나 사이트인지. 요소면 None.
+    pub fn place(&self) -> Option<String> {
+        if self.is_tab() { return self.value.as_ref().filter(|g| g.len() == 1).map(|g| g[0].clone()); }
+        (!self.is_element()).then(|| self.kind.clone())
+    }
     pub fn is_tab(&self) -> bool { self.kind.eq_ignore_ascii_case("chrome") }
 
     fn hit(&self, s: &Seen) -> bool {
