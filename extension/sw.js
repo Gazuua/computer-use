@@ -134,7 +134,72 @@ async function quiet(tab) {
   }
 }
 
+// ---- 폰의 원격 화면 (engine/src/hand.rs) ----
+
+// 떼어 낸 탭과 그 탭을 몇 칸 폭으로 보여 줄지
+const held = new Map();
+/** 페이지가 css 폭으로 놓이게 확대한다. 이 탭에만 먹고 같은 사이트의 다른 탭은 그대로다 */
+async function widen(tab, css) {
+  held.set(tab, css);
+  await chrome.tabs.setZoomSettings(tab, { mode: 'automatic', scope: 'per-tab' });
+  const { width } = await chrome.tabs.get(tab);
+  if (width) await chrome.tabs.setZoom(tab, Math.min(5, Math.max(0.3, width / css)));
+}
+// 탭마다 정한 배율은 페이지를 넘기면 풀린다
+chrome.webNavigation.onCommitted.addListener((d) => { if (d.frameId === 0 && held.has(d.tabId)) widen(d.tabId, held.get(d.tabId)).catch(() => {}); });
+
+/** 도구 줄 없는 창으로 떼어 낸다. 돌려놓을 자리를 돌려준다 */
+async function popOut(tab, box, css) {
+  const t = await chrome.tabs.get(tab), w = await chrome.windows.get(t.windowId, { populate: true });
+  const was = {
+    win: w.id, index: t.index, pinned: t.pinned, group: t.groupId, active: t.active, zoom: await chrome.tabs.getZoom(tab),
+    next: w.tabs.find((x) => x.active)?.id, state: w.state, box: { left: w.left, top: w.top, width: w.width, height: w.height },
+  };
+  if (t.pinned) await chrome.tabs.update(tab, { pinned: false });
+  const made = await chrome.windows.create({ tabId: tab, type: 'popup', focused: true, ...box });
+  // 탭을 떼어 낼 때는 크기를 정해 줘도 앞 창의 크기를 따른다
+  await chrome.windows.update(made.id, box);
+  await sleep(120);
+  await widen(tab, css);
+  return was;
+}
+
 const ops = {
+  pop: ({ tab, box, css }) => popOut(tab, box, css),
+
+  /** 앞에 온 크롬 창이 보통 창이면 보이는 탭을 떼어 낸다. 로그인하려고 뜬 작은 창은 그대로 둔다 */
+  async adopt({ box, css }) {
+    const w = await chrome.windows.getLastFocused({ populate: true });
+    const t = w.type === 'normal' && w.focused && w.tabs.find((x) => x.active);
+    return t ? { tab: t.id, was: await popOut(t.id, box, css) } : null;
+  },
+
+  widen: ({ tab, css }) => widen(tab, css),
+
+  async goto({ tab, url }) {
+    if (!/^https?:\/\//i.test(url)) throw new Error('http(s) 주소만 열 수 있음');
+    await chrome.tabs.update(tab, { url });
+  },
+
+  /** 떼어 낸 탭을 제자리로 */
+  async unpop({ tab, was }) {
+    held.delete(tab);
+    if (!(await chrome.tabs.get(tab).catch(() => null))) return;
+    await chrome.tabs.setZoomSettings(tab, { mode: 'automatic', scope: 'per-origin' }).catch(() => {});
+    await chrome.tabs.setZoom(tab, was.zoom).catch(() => {});
+    const home = await chrome.windows.get(was.win).catch(() => null);
+    // 작은 창에서는 바로 옮길 수 없어 보통 창을 거친다
+    const bounds = home || was.state !== 'normal' ? {} : was.box;
+    await chrome.windows.create({ tabId: tab, type: 'normal', focused: !home, ...bounds });
+    if (!home) { if (was.state === 'maximized') await chrome.windows.update((await chrome.tabs.get(tab)).windowId, { state: 'maximized' }); }
+    else {
+      await chrome.tabs.move(tab, { windowId: was.win, index: was.index });
+      if (was.group > 0 && chrome.tabs.group) await chrome.tabs.group({ tabIds: tab, groupId: was.group }).catch(() => {});
+      if (was.active) await chrome.tabs.update(tab, { active: true });
+    }
+    if (was.pinned) await chrome.tabs.update(tab, { pinned: true });
+  },
+
   reload: () => chrome.runtime.getManifest().version,
 
   async tabs() {

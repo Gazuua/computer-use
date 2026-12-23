@@ -8,6 +8,13 @@ const ICON = {
   power: '<path d="M8 2.3v5.5"/><path d="M4.6 4.9a5 5 0 1 0 6.8 0"/>',
   info: '<circle cx="8" cy="8" r="6.2"/><path d="M8 7.2v4"/><circle cx="8" cy="5" r=".6" fill="currentColor"/>',
   link: '<rect x="2" y="3" width="12" height="8" rx="1.2"/><path d="M6 13.5h4M8 11v2.5"/>',
+  close: '<path d="m4 4 8 8M12 4l-8 8"/>',
+  screen: '<rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.2"/><path d="M5.5 13.6h5M8 11.2v2.4"/><path d="m7 5.200 3.200 1.800L7 8.800z"/>',
+  keyboard: '<rect x="1.5" y="3.8" width="13" height="8.4" rx="1.4"/><path d="M4.200 6.600h.01M6.700 6.600h.01M9.300 6.600h.01M11.800 6.600h.01M5 9.500h6"/>',
+  back: '<path d="M9.800 3.500 5.300 8l4.500 4.500"/>',
+  reload: '<path d="M13 8a5 5 0 1 1-1.500-3.560"/><path d="M13.200 2.300v2.700h-2.700"/>',
+  width: '<path d="M1.800 3v10M14.200 3v10M4.200 8h7.600M6.200 6 4.200 8l2 2M9.800 6l2 2-2 2"/>',
+  windows: '<rect x="1.800" y="4.800" width="8.700" height="8.200" rx="1.200"/><path d="M5 4.800V4A1.200 1.200 0 0 1 6.200 2.800H13A1.200 1.200 0 0 1 14.200 4v5.600a1.200 1.200 0 0 1-1.200 1.200h-2.500"/>',
   finger: '<path d="M4.2 5.2a4.8 4.8 0 0 1 8.6 2.9c0 1.6-.1 2.8-.4 4M3.3 7.6c-.1 1.5-.2 2.4-.7 3.5M5.6 8a2.4 2.4 0 0 1 4.8 0c0 2.3-.2 3.9-.8 5.7M8 8c0 2.4-.4 4.2-1.3 6M5.5 10.2c-.1 1.1-.4 2-.8 2.900"/>',
 };
 const $ = (tag, cls, ...kids) => {
@@ -20,7 +27,7 @@ const icon = (n) => { const t = document.createElement('template'); t.innerHTML 
 const btn = (cls, fn, ...kids) => { const b = $('button', cls, ...kids); b.type = 'button'; b.onclick = fn; return b; };
 
 const LINK = { ok: '연결됨', ts: 'Tailscale 꺼짐', pc: 'PC에 못 닿음', eng: '엔진 꺼짐', wait: '연결 중', off: '꺼짐' };
-const END = { 승인: ['l-run', 'w-run'], 거절: ['l-idle', 'w-idle'], 취소: ['l-idle', 'w-idle'], 만료: ['l-idle', 'w-idle'], '다시 확인': ['l-ask', 'w-ask'], 실패: ['l-bad', 'w-bad'] };
+const END = { 승인: ['l-run', 'w-run'], 완료: ['l-run', 'w-run'], 그만둠: ['l-idle', 'w-idle'], 거절: ['l-idle', 'w-idle'], 취소: ['l-idle', 'w-idle'], 만료: ['l-idle', 'w-idle'], '다시 확인': ['l-ask', 'w-ask'], 실패: ['l-bad', 'w-bad'] };
 
 let tab = 'ask', busy = '', timer = 0;
 const read = () => { try { return JSON.parse(pcApp.state()); } catch { return {}; } };
@@ -57,6 +64,15 @@ function askCard(o, s) {
     $('div', 'acts', no, mine ? yes : null));
 }
 
+/** 내가 PC 화면에서 직접 할 일 */
+function handCard(o) {
+  let b;
+  try { b = JSON.parse(o.body); } catch { return null; }
+  const no = btn('big', () => { busy = o.code; pcApp.deny(o.code); draw(); }, '안 함'), yes = btn('big main', () => Hand.open(o.code, b.what), icon('screen'), '열기');
+  no.disabled = yes.disabled = busy === o.code;
+  return $('section', 'card', $('div', 'ask-h', $('span', 'lamp l-ask'), $('span', 'w-ask', '직접 할 일')), $('h2', 'ask-w', b.what), $('p', 'ask-p', b.place), $('div', 'acts', no, yes));
+}
+
 function issues(s) {
   const out = [];
   const line = (lamp, word, sub, end) => $('div', 'warn', $('span', 'lamp ' + lamp), $('span', lamp === 'l-bad' ? 'w-bad' : 'w-ask', word), $('span', 's num', sub), end);
@@ -69,7 +85,10 @@ function issues(s) {
 function askPage(s) {
   const out = [], iss = issues(s), rows = s.recent || [];
   if (iss.length) out.push($('section', 'card', ...iss));
-  out.push((s.open && askCard(s.open, s)) || $('section', 'card', $('div', 'none', $('span', 'lamp l-idle'), '승인할 것 없음')));
+  const hand = s.hand && isMine(s) && handCard(s.hand), open = s.open && askCard(s.open, s);
+  if (open) out.push(open);
+  if (hand) out.push(hand);
+  if (!open && !hand) out.push($('section', 'card', $('div', 'none', $('span', 'lamp l-idle'), '승인할 것 없음')));
   if (rows.length) {
     out.push($('section', 'card', $('h3', 'sec', '기록 ', $('i', 'num', String(rows.length))), ...rows.map((r) => {
       const [l, w] = END[r.end] || END.실패;
@@ -77,6 +96,14 @@ function askPage(s) {
     })));
   }
   return out;
+}
+
+const isMine = (s) => !!s.key?.digits && s.key.digits === s.phone;
+
+function screenPage(s) {
+  const hand = s.hand && isMine(s) && handCard(s.hand), go = btn('big main wide', () => Hand.open('', 'PC 화면'), icon('screen'), s.live ? '이어서 열기' : 'PC 화면 열기');
+  go.disabled = !isMine(s) || s.link !== 'ok';
+  return [hand || null, $('section', 'card', isMine(s) ? null : $('div', 'none', $('span', 'lamp l-idle'), '이 폰을 등록해야 열 수 있음'), go)].filter(Boolean);
 }
 
 function setPage(s) {
@@ -94,21 +121,21 @@ function draw() {
   const s = read(), root = document.getElementById('app');
   document.documentElement.dataset.theme = s.dark ? 'dark' : 'light';
   document.documentElement.style.setProperty('--fs-k', s.scale || 1);
-  if (busy && s.open?.code !== busy) busy = '';
+  if (busy && s.open?.code !== busy && s.hand?.code !== busy) busy = '';
   const old = root.querySelector('.ph-body'), top = old && old.dataset.tab === tab ? old.scrollTop : 0;
-  const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : setPage(s)));
+  const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : tab === 'screen' ? screenPage(s) : setPage(s)));
   body.dataset.tab = tab;
   const good = s.link === 'ok', link = $('span', 'link' + (good || s.link === 'wait' ? '' : ' bad'), $('span', 'lamp ' + (good ? 'l-run' : s.link === 'wait' ? 'l-idle' : 'l-bad')), good ? null : LINK[s.link]);
   link.setAttribute('aria-label', LINK[s.link] || '');
   const nav = (id, ic, name, n) => { const b = btn(tab === id ? 'on' : '', () => { tab = id; draw(); }, icon(ic), name, n ? $('span', 'ph-badge num', String(n)) : null); if (tab === id) b.setAttribute('aria-current', 'page'); return b; };
-  root.replaceChildren($('header', 'ph-top', $('h1', 'ph-title', tab === 'ask' ? '승인' : '설정'), link), body,
-    $('nav', 'ph-tabs', nav('ask', 'check', '승인', s.open ? 1 : 0), nav('set', 'settings', '설정', 0)));
+  root.replaceChildren($('header', 'ph-top', $('h1', 'ph-title', { ask: '승인', screen: 'PC 화면', set: '설정' }[tab]), link), body,
+    $('nav', 'ph-tabs', nav('ask', 'check', '승인', (s.open ? 1 : 0) + (s.hand ? 1 : 0)), nav('screen', 'screen', '화면', 0), nav('set', 'settings', '설정', 0)));
   body.scrollTop = top;
 }
 
 window.pcChanged = draw;
 window.pcToast = (t) => { busy = ''; toast(t); draw(); };
 window.pcAsk = () => { tab = 'ask'; draw(); };
-window.pcBack = () => { if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
+window.pcBack = () => { if (Hand.back()) return true; if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
 setInterval(() => { for (const t of document.querySelectorAll('[data-until]')) { t.textContent = left(+t.dataset.until); if (+t.dataset.until <= Date.now()) draw(); } }, 1000);
 draw();

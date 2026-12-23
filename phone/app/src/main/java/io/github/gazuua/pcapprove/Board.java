@@ -29,6 +29,11 @@ final class Board {
         return until == 0 || until > System.currentTimeMillis() ? o : null;
     }
 
+    /** 내가 직접 할 일 { code, body } */
+    static JSONObject hand() {
+        return last.optJSONObject("hand");
+    }
+
     static JSONObject open(String code) {
         JSONObject o = open();
         return o != null && o.optString("code").equals(code) ? o : null;

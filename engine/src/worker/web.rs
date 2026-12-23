@@ -29,7 +29,7 @@ impl Web {
     pub fn host(&self) -> String { format!("chrome · {}", self.host) }
 }
 
-struct Tab { n: u32, title: String, host: String, active: bool, front: bool, loading: bool }
+pub(super) struct Tab { n: u32, pub(super) title: String, pub(super) host: String, active: bool, front: bool, loading: bool }
 
 struct Page { tab: Tab, doc: String, els: Vec<(u32, WebEl)> }
 
@@ -58,11 +58,11 @@ impl Tab {
 }
 
 impl Worker {
-    fn chrome(&self, op: &str, args: Value) -> R<Value> {
+    pub(super) fn chrome(&self, op: &str, args: Value) -> R<Value> {
         self.link.call(op, args, Duration::from_secs(if matches!(op, "open" | "settle" | "read" | "table") { 40 } else { 15 }))
     }
 
-    fn tab(&mut self, v: &Value) -> Tab {
+    pub(super) fn tab(&mut self, v: &Value) -> Tab {
         let id = v["id"].as_i64().unwrap_or(-1);
         let n = self.web.tabs.iter().find(|(_, t)| **t == id).map(|(n, _)| *n).unwrap_or_else(|| {
             let n = self.web.tabs.keys().max().unwrap_or(&0) + 1;
@@ -96,7 +96,7 @@ impl Worker {
         Ok(found.iter().find(|t| t.front).or(found.iter().find(|t| t.active)).or(found.first()).map(|t| t.n))
     }
 
-    fn id(&self, tab: u32) -> R<i64> {
+    pub(super) fn id(&self, tab: u32) -> R<i64> {
         self.web.tabs.get(&tab).copied().ok_or_else(|| format!("t{tab} 탭을 모름. look을 먼저 하세요"))
     }
 

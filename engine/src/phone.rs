@@ -47,10 +47,13 @@ impl Phone {
     }
 
     /// 폰이 보여 준 내용 그대로에 한 서명인지.
-    pub fn signed(&self, body: &str, sig: &str) -> bool {
+    pub fn signed(&self, body: &str, sig: &str) -> bool { self.signed_as("pc-approve", body, sig) }
+
+    /// `kind`는 무엇에 쓰는 서명인지. 승인에 쓴 서명을 원격 화면을 여는 데 돌려쓸 수 없다.
+    pub fn signed_as(&self, kind: &str, body: &str, sig: &str) -> bool {
         let Some(key) = unhex(&self.key).and_then(|k| VerifyingKey::from_public_key_der(&k).ok()) else { return false };
         let Some(sig) = unhex(sig).and_then(|s| Signature::from_der(&s).ok()) else { return false };
-        key.verify(format!("pc-approve\n{body}").as_bytes(), &sig).is_ok()
+        key.verify(format!("{kind}\n{body}").as_bytes(), &sig).is_ok()
     }
 }
 

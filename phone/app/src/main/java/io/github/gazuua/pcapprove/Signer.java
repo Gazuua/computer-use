@@ -121,7 +121,11 @@ final class Signer {
 
     /** 지문 창에 무엇을 승인하는지 보여 주고, 화면에 보여 준 글 그대로 서명한다 */
     static void ask(Activity a, JSONObject open, Done done) {
-        final String text = open.optString("body");
+        ask(a, open, "pc-approve\n" + open.optString("body"), done);
+    }
+
+    /** text 는 서명할 글 전부 (무엇에 쓰는 서명인지 첫 줄에 적는다) */
+    static void ask(Activity a, JSONObject open, String text, Done done) {
         final JSONObject b = Board.body(open);
         final Signature s;
         try {
@@ -134,7 +138,7 @@ final class Signer {
             done.done(null, "열쇠가 바뀜 · 다시 등록 필요");
             return;
         } catch (Exception e) {
-            done.done(null, "승인 안 함 · 열쇠를 못 씀");
+            done.done(null, "안 됨 · 열쇠를 못 씀");
             return;
         }
         BiometricPrompt.Builder p = new BiometricPrompt.Builder(a).setTitle(b.optString("what")).setSubtitle(b.optString("place")).setAllowedAuthenticators(WHO).setConfirmationRequired(true);
@@ -145,17 +149,17 @@ final class Signer {
             public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult r) {
                 try {
                     Signature ok = r.getCryptoObject().getSignature();
-                    ok.update(("pc-approve\n" + text).getBytes(StandardCharsets.UTF_8));
+                    ok.update(text.getBytes(StandardCharsets.UTF_8));
                     done.done(hex(ok.sign()), "");
                 } catch (Exception e) {
-                    done.done(null, "승인 안 함 · 서명 실패");
+                    done.done(null, "안 됨 · 서명 실패");
                 }
             }
 
             @Override
             public void onAuthenticationError(int code, CharSequence msg) {
                 boolean closed = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED || code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED;
-                done.done(null, closed ? "" : "승인 안 함 · " + msg);
+                done.done(null, closed ? "" : "안 됨 · " + msg);
             }
         });
     }

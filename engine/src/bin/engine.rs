@@ -2,6 +2,7 @@
 #![windows_subsystem = "windows"]
 use pc_engine::chrome::Link;
 use pc_engine::desk::Desk;
+use pc_engine::hand::Hand;
 use pc_engine::phone::Phone;
 use pc_engine::policy::Policy;
 use pc_engine::proto::{Request, Response};
@@ -52,7 +53,7 @@ fn my_sid() -> windows::core::Result<String> {
     }
 }
 
-fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, phone: &std::path::Path) {
+fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand, phone: &std::path::Path) {
     let mut f = unsafe { File::from_raw_handle(pipe.0) };
     let mut line = String::new();
     let read = BufReader::new((&mut f).take(1 << 20)).read_line(&mut line);
@@ -62,6 +63,10 @@ fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, phone: &std:
         Err(e) => say(false, format!("요청 형식 오류: {e}")),
         // 여기 있는 것은 작업 중에도 바로 답한다
         Ok(Request::Bridge) => return link.attach(f),
+        // 잠근 것만 오가므로 누가 불러도 내용은 폰만 안다
+        Ok(Request::Frame { code, since }) => match hand.frame(&code, since) { Ok(b) => (Response { ok: true, text: String::new(), bytes: 0 }, b), Err(e) => say(false, e) },
+        Ok(Request::Input { code, n, data }) => match hand.input(&code, n, &data) { Ok(b) => (Response { ok: true, text: String::new(), bytes: 0 }, b), Err(e) => say(false, e) },
+        Ok(Request::Reload) if hand.busy() => say(false, "사용자가 폰에서 직접 하는 중".into()),
         Ok(Request::Reload) => match link.reload() { Ok(t) => say(true, t), Err(e) => say(false, e) },
         Ok(Request::Stop) => { STOP.store(true, Ordering::SeqCst); say(true, "정지함".into()) }
         Ok(Request::Status) => {
@@ -255,6 +260,7 @@ fn main() -> Result<(), String> {
     let phone = arg("--phone-file").map(PathBuf::from).unwrap_or(home.join("phone.json"));
     let desk = Arc::new(Desk::new());
     let link = Arc::new(Link::default());
+    let hand = Arc::new(Hand::new(link.clone(), desk.clone()));
     let policy = Policy::load(&arg("--policy").map(PathBuf::from).unwrap_or(home.join("policy.toml")))?;
     let log = arg("--log").map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(std::env::var("ProgramData").unwrap_or("C:\\ProgramData".into())).join("pc-engine\\log"));
@@ -272,9 +278,9 @@ fn main() -> Result<(), String> {
         let (d, jobs, secs) = (desk.clone(), tx.clone(), policy.ask_seconds);
         std::thread::spawn(move || window(d, jobs, secs));
     }
-    let (d, ph, li) = (desk.clone(), phone.clone(), link.clone());
+    let (d, ph, li, ha) = (desk.clone(), phone.clone(), link.clone(), hand.clone());
     std::thread::spawn(move || {
-        let mut w = match Worker::new(policy, log, ph, d, li) { Ok(w) => w, Err(_) => std::process::exit(2) };
+        let mut w = match Worker::new(policy, log, ph, d, li, ha) { Ok(w) => w, Err(_) => std::process::exit(2) };
         for (req, back) in rx {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(req)));
             let _ = back.send(r.unwrap_or_else(|_| (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])));
@@ -294,7 +300,7 @@ fn main() -> Result<(), String> {
             unsafe { let _ = CloseHandle(pipe); }
             continue;
         }
-        let (p, tx, desk, link, phone) = (pipe.0 as isize, tx.clone(), desk.clone(), link.clone(), phone.clone());
-        std::thread::spawn(move || serve(HANDLE(p as *mut _), tx, &desk, &link, &phone));
+        let (p, tx, desk, link, hand, phone) = (pipe.0 as isize, tx.clone(), desk.clone(), link.clone(), hand.clone(), phone.clone());
+        std::thread::spawn(move || serve(HANDLE(p as *mut _), tx, &desk, &link, &hand, &phone));
     }
 }

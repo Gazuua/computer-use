@@ -15,6 +15,14 @@ pub enum Request {
     Wait { code: String, secs: u64 },
     /// 폰에 보낼 상태. `since`와 달라질 때까지 기다린다.
     Board { since: u64, wait: u64 },
+    /// 사용자가 폰에서 직접 할 일을 만든다. `mine`이면 폰이 스스로 여는 것.
+    Hand { target: Option<String>, what: String, #[serde(default)] mine: bool },
+    /// 폰이 원격 화면을 연다. `key`는 폰이 이번에 만든 공개 열쇠, `sig`는 그 열쇠까지 넣은 지문 서명, `w`·`h`는 폰 화면의 크기.
+    Open { code: String, key: String, sig: String, w: f64, h: f64 },
+    /// 원격 화면의 다음 그림. 답은 그 폰만 풀 수 있다.
+    Frame { code: String, since: u64 },
+    /// 폰이 잠가 보낸 입력. `n`은 늘 커지는 번호.
+    Input { code: String, n: u64, data: String },
     /// 크롬 탭 속 요소의 HTML. `up`만큼 바깥 요소를 본다.
     Html { target: String, up: u32 },
     /// 크롬 탭 속의 표를 칸 그대로. 답은 [{"title", "rows": [[글]]}] 모양의 JSON.

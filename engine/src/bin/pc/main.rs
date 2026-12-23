@@ -11,6 +11,7 @@ pc look <창> [--find 글자] [--all]
 pc do '<단계 JSON 배열>'      '-'를 주면 표준 입력에서 읽음
 pc approve <번호> \"사용자가 한 말\"   승인을 기다리는 동작을 한 번 실행
 pc wait <번호>               폰에서 승인할 때까지 기다렸다가 결과를 받음
+pc hand <창> \"할 일\"        로그인·캡차·인증처럼 사용자가 직접 할 일을 폰의 원격 화면으로 넘김
 pc shot <창> [파일.png]
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
 pc reload                    고친 크롬 확장을 다시 읽음
@@ -95,6 +96,10 @@ fn main() {
         Some("wait") => Request::Wait {
             code: get(1).unwrap_or_else(|| fail("승인 번호가 필요함")),
             secs: get(2).and_then(|s| s.parse().ok()).unwrap_or(0),
+        },
+        Some("hand") => Request::Hand {
+            target: Some(get(1).unwrap_or_else(|| fail("어느 창이나 탭인지 적으세요"))),
+            what: a.get(2..).unwrap_or_default().join(" "), mine: false,
         },
         Some("html") => Request::Html { target: get(1).unwrap_or_else(|| fail("요소 번호가 필요함")), up: get(2).and_then(|s| s.parse().ok()).unwrap_or(0) },
         Some("reload") => Request::Reload,

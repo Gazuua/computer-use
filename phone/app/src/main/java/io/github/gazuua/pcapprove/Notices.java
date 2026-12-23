@@ -17,6 +17,7 @@ final class Notices {
 
     static final int LINK_ID = 1;
     private static final int ASK_ID = 2; // 꼬리표(tag) = 승인 번호
+    private static final int HAND_ID = 3; // 직접 할 일 (꼬리표는 같다)
     private static final int FEW = 4; // 지문 창 하나에 다 보이는 줄 수
     private static final String CH_ASK = "ask", CH_LINK = "link";
 
@@ -33,10 +34,14 @@ final class Notices {
         nm(c).createNotificationChannel(link);
     }
 
-    private static PendingIntent open(Context c, String approve) {
+    private static PendingIntent open(Context c, String code) {
+        return open(c, MainActivity.EXTRA_APPROVE, code);
+    }
+
+    private static PendingIntent open(Context c, String extra, String code) {
         Intent i = new Intent(c, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        if (approve != null) i.putExtra(MainActivity.EXTRA_APPROVE, approve);
-        return PendingIntent.getActivity(c, approve == null ? 0 : approve.hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        if (code != null) i.putExtra(extra, code);
+        return PendingIntent.getActivity(c, code == null ? 0 : code.hashCode(), i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     private static Notification.Builder base(Context c, String channel) {
@@ -45,23 +50,46 @@ final class Notices {
 
     static void cancel(Context c, String code) {
         nm(c).cancel(code, ASK_ID);
+        nm(c).cancel(code, HAND_ID);
+    }
+
+    /** 이미 떠 있으면 true. 다른 번호의 것은 지운다 */
+    private static boolean keep(Context c, int id, String code) {
+        boolean shown = false;
+        for (StatusBarNotification s : nm(c).getActiveNotifications()) {
+            if (s.getId() != id) continue;
+            if (code.equals(s.getTag())) shown = true;
+            else nm(c).cancel(s.getTag(), id);
+        }
+        return shown;
+    }
+
+    private static PendingIntent deny(Context c, String code) {
+        Intent deny = new Intent(c, DenyReceiver.class).putExtra(DenyReceiver.EXTRA_CODE, code);
+        return PendingIntent.getBroadcast(c, code.hashCode(), deny, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    /** 직접 할 일: 누르면 지문을 거쳐 그 화면이 열린다 */
+    private static void hand(Context c) {
+        JSONObject o = Board.hand();
+        String code = o == null ? "" : o.optString("code");
+        if (keep(c, HAND_ID, code) || o == null) return;
+        JSONObject b = Board.body(o);
+        PendingIntent go = open(c, MainActivity.EXTRA_HAND, code);
+        nm(c).notify(code, HAND_ID, base(c, CH_ASK).setContentTitle(b.optString("what")).setContentText(b.optString("place")).setSubText("직접 할 일")
+                .setCategory(Notification.CATEGORY_REMINDER).setAutoCancel(true).setContentIntent(go)
+                .addAction(new Notification.Action.Builder((Icon) null, "안 함", deny(c, code)).build())
+                .addAction(new Notification.Action.Builder((Icon) null, "열기", go).build()).build());
     }
 
     /** 지금 승인할 것에 알림을 맞춘다: 새것은 띄우고 · 끝난 것은 지운다 */
     static void sync(Context c) {
+        hand(c);
         JSONObject o = Board.open();
         String code = o == null ? "" : o.optString("code");
-        boolean shown = false;
-        for (StatusBarNotification s : nm(c).getActiveNotifications()) {
-            if (s.getId() != ASK_ID) continue;
-            if (code.equals(s.getTag())) shown = true;
-            else nm(c).cancel(s.getTag(), ASK_ID);
-        }
-        if (o == null || shown) return;
+        if (keep(c, ASK_ID, code) || o == null) return;
         JSONObject b = Board.body(o);
         String facts = Board.facts(b, "\n"), place = b.optString("place");
-        Intent deny = new Intent(c, DenyReceiver.class).putExtra(DenyReceiver.EXTRA_CODE, code);
-        PendingIntent no = PendingIntent.getBroadcast(c, code.hashCode(), deny, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder n = base(c, CH_ASK)
                 .setContentTitle(b.optString("what"))
                 .setContentText(facts.isEmpty() ? place : Board.facts(b, " · "))
@@ -70,7 +98,7 @@ final class Notices {
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setAutoCancel(true)
                 .setContentIntent(open(c, null))
-                .addAction(new Notification.Action.Builder((Icon) null, "거절", no).build());
+                .addAction(new Notification.Action.Builder((Icon) null, "거절", deny(c, code)).build());
         long until = o.optLong("until");
         if (until != 0) n.setTimeoutAfter(Math.max(1, until - System.currentTimeMillis()));
         // 다 보이는 것만 알림에서 바로 지문으로 간다. 많으면 앱에서 전부 보고 승인한다

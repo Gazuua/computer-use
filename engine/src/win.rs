@@ -5,7 +5,8 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::System::StationsAndDesktops::{CloseDesktop, DESKTOP_READOBJECTS, OpenInputDesktop};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
@@ -77,6 +78,52 @@ pub fn rect(w: Hwnd) -> RECT {
     let mut r = RECT::default();
     let _ = unsafe { GetWindowRect(h(w), &mut r) };
     r
+}
+
+/// 눈에 보이는 창의 테두리. `rect`와 달리 둘레의 보이지 않는 여백이 빠진다.
+fn frame(w: Hwnd) -> RECT {
+    let mut r = RECT::default();
+    let ok = unsafe { DwmGetWindowAttribute(h(w), DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, size_of::<RECT>() as u32) }.is_ok();
+    if ok && r.right > r.left { r } else { rect(w) }
+}
+
+/// 창과, 거기서 펼친 목록까지 담는 자리. 화면 밖은 뺀다.
+pub fn with_popups(w: Hwnd) -> RECT {
+    let mut r = frame(w);
+    for p in popups(w).into_iter().map(rect) {
+        // 창과 겹치지 않는 것은 다른 일로 뜬 것이다
+        if p.left >= r.right || p.right <= r.left || p.top > r.bottom || p.bottom < r.top { continue; }
+        // 말풍선의 그림자만 삐져나온 것으로 그림의 자리를 바꾸지 않는다
+        let out = |edge: i32, to: i32| if (to - edge).abs() > 16 { to } else { edge };
+        r = RECT { left: out(r.left, r.left.min(p.left)), top: out(r.top, r.top.min(p.top)), right: out(r.right, r.right.max(p.right)), bottom: out(r.bottom, r.bottom.max(p.bottom)) };
+    }
+    let g = |i| unsafe { GetSystemMetrics(i) };
+    let (l, t) = (g(SM_XVIRTUALSCREEN), g(SM_YVIRTUALSCREEN));
+    RECT { left: r.left.max(l), top: r.top.max(t), right: r.right.min(l + g(SM_CXVIRTUALSCREEN)), bottom: r.bottom.min(t + g(SM_CYVIRTUALSCREEN)) }
+}
+
+/// 주 모니터에서 작업 표시줄을 뺀 자리와 배율.
+pub fn work_area() -> (RECT, f64) {
+    let mut r = RECT::default();
+    let _ = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut r as *mut _ as *mut _), Default::default()) };
+    (r, unsafe { GetDpiForSystem() }.max(96) as f64 / 96.0)
+}
+
+/// 잠금 화면이 떠 있는지. 그동안에는 보이지도 눌리지도 않는다.
+pub fn locked() -> bool {
+    match unsafe { OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) } {
+        Ok(d) => { let _ = unsafe { CloseDesktop(d) }; false }
+        Err(_) => true,
+    }
+}
+
+/// 지금 열려 있고 조작할 수 있는 창인지.
+pub fn usable(w: Hwnd) -> bool {
+    w != 0 && !own(w) && shown(w)
+}
+
+pub fn is_browser(w: Hwnd) -> bool {
+    class(w) == "Chrome_WidgetWin_1" && processes().get(&pid_of(w)).is_some_and(|n| n.eq_ignore_ascii_case("chrome.exe"))
 }
 
 fn shown(w: Hwnd) -> bool {

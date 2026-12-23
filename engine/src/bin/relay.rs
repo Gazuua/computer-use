@@ -20,10 +20,13 @@ struct Config {
     login: String,
 }
 
-const MAX_BODY: u64 = 8 * 1024;
+const MAX_BODY: u64 = 64 * 1024;
 const MAX_WAIT: u64 = 600;
 
-fn engine(req: &Ask) -> Result<Answer, String> {
+fn engine(req: &Ask) -> Result<Answer, String> { engine_raw(req).map(|(a, _)| a) }
+
+/// 원격 화면의 그림과 입력은 잠긴 채로 지나간다. 여기서는 풀 수 없다.
+fn engine_raw(req: &Ask) -> Result<(Answer, Vec<u8>), String> {
     let name = std::env::var("PC_PIPE").unwrap_or(pc_engine::PIPE.into());
     let mut tries = 0;
     let mut f = loop {
@@ -37,8 +40,12 @@ fn engine(req: &Ask) -> Result<Answer, String> {
     line.push(b'\n');
     f.write_all(&line).map_err(|e| e.to_string())?;
     let mut head = String::new();
-    BufReader::new(f).read_line(&mut head).map_err(|e| e.to_string())?;
-    serde_json::from_str(&head).map_err(|_| "엔진이 답하지 않음".into())
+    let mut r = BufReader::new(f);
+    r.read_line(&mut head).map_err(|e| e.to_string())?;
+    let a: Answer = serde_json::from_str(&head).map_err(|_| "엔진이 답하지 않음")?;
+    let mut b = vec![0; a.bytes];
+    r.read_exact(&mut b).map_err(|e| e.to_string())?;
+    Ok((a, b))
 }
 
 fn head(r: &Request, name: &str) -> Vec<String> {
@@ -61,10 +68,20 @@ fn send(r: Request, code: u16, v: Value) {
     let _ = r.respond(Response::from_string(v.to_string()).with_status_code(code).with_header(h));
 }
 
-fn query(url: &str, key: &str) -> u64 {
-    url.split_once('?').map(|(_, q)| q).unwrap_or("").split('&')
-        .find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key)).and_then(|(_, v)| v.parse().ok()).unwrap_or(0)
+/// 잠긴 답. 끝난 화면이면 410, 엔진이 꺼졌으면 503.
+fn send_raw(r: Request, a: Result<(Answer, Vec<u8>), String>) {
+    match a {
+        Ok((a, b)) if a.ok => { let _ = r.respond(Response::from_data(b).with_header(Header::from_bytes("Content-Type", "application/octet-stream").unwrap())); }
+        Ok((a, _)) => send(r, 410, json!({ "ok": false, "text": a.text })),
+        Err(e) => send(r, 503, json!({ "ok": false, "text": e })),
+    }
 }
+
+fn word<'a>(url: &'a str, key: &str) -> &'a str {
+    url.split_once('?').map(|(_, q)| q).unwrap_or("").split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key)).map(|(_, v)| v).unwrap_or("")
+}
+
+fn query(url: &str, key: &str) -> u64 { word(url, key).parse().unwrap_or(0) }
 
 /// 받을 수 있는 앱의 버전 번호 (tools/apk.mjs가 적는다).
 fn app_code() -> u64 {
@@ -96,6 +113,7 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
     let path = r.url().split('?').next().unwrap_or("").to_string();
     match (r.method().clone(), path.as_str()) {
         (Method::Get, "/api/poll") => poll(r, turn),
+        (Method::Get, "/api/frame") => { let a = engine_raw(&Ask::Frame { code: word(r.url(), "code").into(), since: query(r.url(), "since") }); send_raw(r, a) }
         (Method::Get, "/" | "/app") => match std::fs::File::open(pc_engine::relay_dir().join("app/pc-approve.apk")) {
             Ok(f) => {
                 let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
@@ -104,7 +122,7 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
             }
             Err(_) => { let _ = r.respond(Response::empty(404)); }
         },
-        (Method::Post, "/api/sign" | "/api/deny" | "/api/key") => {
+        (Method::Post, "/api/sign" | "/api/deny" | "/api/key" | "/api/hand" | "/api/open" | "/api/input") => {
             let mut body = vec![];
             let _ = r.as_reader().take(MAX_BODY).read_to_end(&mut body);
             let v: Value = serde_json::from_slice(&body).unwrap_or_default();
@@ -118,7 +136,13 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
                 });
                 return match saved { Some(d) => send(r, 200, json!({ "ok": true, "digits": d })), None => send(r, 400, json!({ "ok": false, "text": "열쇠가 아님" })) };
             }
-            let ask = if path == "/api/sign" { Ask::Sign { code: s("code"), sig: s("sig") } } else { Ask::Deny { code: s("code") } };
+            if path == "/api/input" { return send_raw(r, engine_raw(&Ask::Input { code: s("code"), n: v["n"].as_u64().unwrap_or(0), data: s("data") })); }
+            let ask = match path.as_str() {
+                "/api/sign" => Ask::Sign { code: s("code"), sig: s("sig") },
+                "/api/hand" => Ask::Hand { target: None, what: String::new(), mine: true },
+                "/api/open" => Ask::Open { code: s("code"), key: s("key"), sig: s("sig"), w: v["w"].as_f64().unwrap_or(0.0), h: v["h"].as_f64().unwrap_or(0.0) },
+                _ => Ask::Deny { code: s("code") },
+            };
             match engine(&ask) {
                 Ok(a) => send(r, 200, json!({ "ok": a.ok, "text": a.text })),
                 Err(e) => send(r, 503, json!({ "ok": false, "text": e })),

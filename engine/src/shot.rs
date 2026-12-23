@@ -1,5 +1,6 @@
 //! 창 하나만 찍는다. 화면 전체를 찍지 않으므로 다른 창은 담기지 않는다.
 use crate::win::{Hwnd, h, rect};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow};
 
@@ -40,8 +41,34 @@ fn grab(w: Hwnd) -> Result<(Vec<u8>, usize, usize), String> {
     }
 }
 
+/// 화면에서 이 자리에 보이는 그대로 (BGRA). 창 위에 뜬 목록까지 담긴다. 사용자가 폰에서 직접 볼 때만 쓴다.
+pub fn screen(r: RECT) -> Result<Vec<u8>, String> {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    unsafe {
+        let from = GetDC(None);
+        let dc = CreateCompatibleDC(Some(from));
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let out = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).map_err(|e| e.message().to_string()).and_then(|b| {
+            let old = SelectObject(dc, b.into());
+            let ok = BitBlt(dc, 0, 0, w, h, Some(from), r.left, r.top, SRCCOPY);
+            let _ = GdiFlush();
+            let v = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize).to_vec();
+            SelectObject(dc, old);
+            let _ = DeleteObject(b.into());
+            ok.map(|_| v).map_err(|_| "화면을 찍을 수 없음".to_string())
+        });
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, from);
+        out
+    }
+}
+
 /// BGRA -> RGB. 줄일 때는 겹치는 칸의 평균을 쓴다.
-fn shrink(src: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
+pub fn shrink(src: &[u8], w: usize, h: usize, nw: usize, nh: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(nw * nh * 3);
     for y in 0..nh {
         let (y0, y1) = (y * h / nh, ((y + 1) * h / nh).max(y * h / nh + 1));

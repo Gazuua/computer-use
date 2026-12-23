@@ -207,7 +207,19 @@ impl Uia {
             Some((name, e.CurrentIsPassword().is_ok_and(|b| b.as_bool())))
         }
     }
+
+    /// 글을 넣는 칸에 있는지만 본다.
+    pub fn focus(&self) -> Focus {
+        unsafe {
+            let Ok(e) = self.auto.GetFocusedElement() else { return Focus::Other };
+            if e.CurrentIsPassword().is_ok_and(|b| b.as_bool()) { return Focus::Password; }
+            if e.CurrentControlType().is_ok_and(|t| t == UIA_EditControlTypeId) { Focus::Text } else { Focus::Other }
+        }
+    }
 }
+
+/// 지금 초점이 있는 곳.
+pub enum Focus { Other, Text, Password }
 
 /// 터미널에 찍힌 글. `all`이면 위로 지나간 것까지.
 fn term_lines(e: &IUIAutomationElement, all: bool) -> Option<Vec<String>> {

@@ -12,9 +12,12 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -37,7 +40,7 @@ import java.util.Map;
  * - 승인은 지문 창(Signer)을 거쳐야 PC 로 간다
  */
 public class MainActivity extends Activity {
-    static final String EXTRA_APPROVE = "approve";
+    static final String EXTRA_APPROVE = "approve", EXTRA_HAND = "hand";
     private static final String HOME = "https://app.invalid/";
     private static final int REQ_NOTIFY = 1;
     private static volatile WeakReference<MainActivity> now = new WeakReference<>(null);
@@ -46,6 +49,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private boolean front, asking, ready;
     private String want = ""; // 알림의 「승인」으로 열렸다: 그 번호가 오면 바로 지문 창
+    private String wantHand = ""; // 「직접 할 일」 알림으로 열렸다: 화면이 준비되면 그 일을 연다
 
     /** 상태가 바뀌었다 (어느 스레드에서든) */
     static void changed() {
@@ -64,7 +68,7 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);
         root.setOnApplyWindowInsetsListener((v, in) -> {
-            Insets b = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            Insets b = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             v.setPadding(b.left, b.top, b.right, b.bottom);
             return WindowInsets.CONSUMED;
         });
@@ -86,10 +90,15 @@ public class MainActivity extends Activity {
         if (!Prefs.asked(this)) askNotify(); // 처음 한 번: 알림 권한 → 배터리 제한
     }
 
+    private static String code(Intent i, String extra) {
+        String c = i == null ? null : i.getStringExtra(extra);
+        if (i != null) i.removeExtra(extra);
+        return c != null && c.matches("[a-z0-9]{4}") ? c : "";
+    }
+
     private void take(Intent i) {
-        String c = i == null ? null : i.getStringExtra(EXTRA_APPROVE);
-        want = c != null && c.matches("[a-z0-9]{4}") ? c : "";
-        if (i != null) i.removeExtra(EXTRA_APPROVE);
+        want = code(i, EXTRA_APPROVE);
+        wantHand = code(i, EXTRA_HAND);
     }
 
     @Override
@@ -154,6 +163,70 @@ public class MainActivity extends Activity {
             want = "";
             approve(code);
         }
+        JSONObject hand = Board.hand();
+        if (front && ready && !wantHand.isEmpty() && hand != null && wantHand.equals(hand.optString("code"))) {
+            String code = wantHand;
+            wantHand = "";
+            js("window.pcHandOpen&&pcHandOpen(" + JSONObject.quote(code) + ")");
+        }
+    }
+
+    /** 원격 화면이 열리고 닫힐 때. 그동안 폰 화면을 끄지 않고 · 화면 갈무리와 최근 앱 그림에 남기지 않는다 */
+    private void handChanged(String why) {
+        if (isDestroyed()) return;
+        boolean on = Remote.now != null;
+        int f = WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        getWindow().setFlags(on ? f : 0, f);
+        js("window.pcHand&&pcHand(" + on + "," + JSONObject.quote(why) + ")");
+    }
+
+    /** code 가 비면 내가 여는 것: PC 에 번호부터 받는다 · w h 는 그림이 들어갈 자리 */
+    private void hand(String code, int w, int h) {
+        if (asking || !front) {
+            handChanged("");
+            return;
+        }
+        asking = true;
+        new Thread(() -> {
+            Remote r = null;
+            JSONObject card = code.isEmpty() ? null : Board.hand();
+            String why = "이미 끝난 요청";
+            try {
+                if (code.isEmpty()) {
+                    JSONObject a = Net.post("/api/hand", new JSONObject());
+                    if (a.optBoolean("ok")) card = new JSONObject(a.getString("text"));
+                    else why = a.length() == 0 ? "응답 없음" : a.optString("text");
+                } else if (card != null && !code.equals(card.optString("code"))) card = null;
+                if (card != null) r = new Remote(card);
+            } catch (Exception e) {
+                why = "안 됨 · 열쇠를 못 만듦";
+            }
+            final Remote to = r;
+            final JSONObject ask = card;
+            final String no = why;
+            runOnUiThread(() -> {
+                if (to == null || isDestroyed()) {
+                    asking = false;
+                    handChanged(no);
+                    return;
+                }
+                Signer.ask(this, ask, "pc-hand\n" + to.text(), (sig, bad) -> {
+                    asking = false;
+                    if (sig == null) handChanged(bad);
+                    else new Thread(() -> {
+                        String fail;
+                        try {
+                            fail = to.open(sig, w, h);
+                        } catch (Exception e) {
+                            fail = "응답 없음";
+                        }
+                        if (fail.isEmpty()) Notices.cancel(this, to.code);
+                        final String t = fail;
+                        runOnUiThread(() -> handChanged(t));
+                    }).start();
+                });
+            });
+        }).start();
     }
 
     private void toast(String text) {
@@ -287,7 +360,8 @@ public class MainActivity extends Activity {
             String u = r.getUrl().toString(), name = u.startsWith(HOME) ? u.substring(HOME.length()) : "";
             String type = types.get(name.substring(name.lastIndexOf('.') + 1));
             Map<String, String> h = new HashMap<>();
-            h.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'");
+            if (name.startsWith("frame?")) return frame(r.getUrl());
+            h.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'");
             if (type != null && name.matches("[A-Za-z0-9.-]+")) {
                 try {
                     return new WebResourceResponse(type, type.startsWith("text/") ? "utf-8" : null, 200, "OK", h, getAssets().open("web/" + name));
@@ -298,6 +372,27 @@ public class MainActivity extends Activity {
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", h, new ByteArrayInputStream(new byte[0]));
         }
 
+        /** 원격 화면의 그림 한 장. 바뀔 때까지 붙잡혀 있는다 */
+        private WebResourceResponse frame(Uri u) {
+            int code = 410;
+            byte[] b = new byte[0];
+            Remote r = Remote.now;
+            if (r != null) {
+                try {
+                    byte[] got = r.frame(Long.parseLong(u.getQueryParameter("s")));
+                    if (got != null) {
+                        code = 200;
+                        b = got;
+                    } else runOnUiThread(() -> handChanged(""));
+                } catch (Exception e) {
+                    code = 503;
+                }
+            }
+            Map<String, String> h = new HashMap<>();
+            h.put("Cache-Control", "no-store");
+            return new WebResourceResponse("application/octet-stream", null, code, code == 200 ? "OK" : "No", h, new ByteArrayInputStream(b));
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
             return true;
@@ -306,6 +401,7 @@ public class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView v, String url) {
             ready = true;
+            if (Remote.now != null) handChanged(""); // 화면만 다시 만들어졌다
             redraw();
         }
     }
@@ -315,9 +411,10 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String state() {
             try {
-                JSONObject b = Board.get(), open = Board.open();
+                JSONObject b = Board.get(), open = Board.open(), hand = Board.hand();
                 JSONObject key = new JSONObject().put("digits", Signer.digits()).put("err", Signer.error());
                 return new JSONObject().put("link", LinkService.state).put("open", open == null ? JSONObject.NULL : open)
+                        .put("hand", hand == null ? JSONObject.NULL : hand).put("live", b.optString("live"))
                         .put("recent", b.optJSONArray("recent")).put("phone", Board.phone()).put("app", b.optInt("app"))
                         .put("key", key).put("notify", notifyOk()).put("battery", batteryOk())
                         .put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE)
@@ -335,6 +432,54 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void deny(String code) {
             send("/api/deny", code, null, "거절");
+        }
+
+        /** 원격 화면을 연다 (code 가 비면 내가 여는 것) */
+        @JavascriptInterface
+        public void handOpen(String code, int w, int h) {
+            runOnUiThread(() -> hand(code, w, h));
+        }
+
+        /** 입력 하나. id 가 있으면 답을 pcReply(id, 답) 으로 */
+        @JavascriptInterface
+        public void handSend(String event, int id) {
+            Remote r = Remote.now;
+            if (r == null) return;
+            try {
+                r.send(new JSONObject(event), id == 0 ? null : a -> runOnUiThread(() -> js("window.pcReply&&pcReply(" + id + "," + a + ")")));
+            } catch (Exception e) {
+                // 형식이 틀린 것은 보내지 않는다
+            }
+        }
+
+        @JavascriptInterface
+        public void handEnd(boolean ok) {
+            Remote r = Remote.now;
+            if (r == null) return;
+            try {
+                r.send(new JSONObject().put("t", "end").put("ok", ok), null);
+            } catch (Exception e) {
+                // 못 보내면 PC 가 3분 뒤 스스로 끝낸다
+            }
+            r.close();
+            runOnUiThread(() -> handChanged(""));
+        }
+
+        @JavascriptInterface
+        public void keyboard(boolean show) {
+            runOnUiThread(() -> {
+                InputMethodManager m = getSystemService(InputMethodManager.class);
+                if (!show) m.hideSoftInputFromWindow(web.getWindowToken(), 0);
+                else {
+                    web.requestFocus();
+                    m.showSoftInput(web, 0);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void buzz() {
+            runOnUiThread(() -> web.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS));
         }
 
         @JavascriptInterface

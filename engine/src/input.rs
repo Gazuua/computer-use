@@ -28,6 +28,15 @@ pub fn nudge() {
     let _ = send(&[mouse(MOUSEEVENTF_MOVE, 0)]);
 }
 
+/// 꺼진 모니터를 켠다. 제자리 이동으로는 켜지지 않는다.
+pub fn wake() {
+    for d in [1, -1] {
+        let mut m = mouse(MOUSEEVENTF_MOVE, 0);
+        m.Anonymous.mi.dx = d;
+        let _ = send(&[m]);
+    }
+}
+
 pub fn cursor() -> (i32, i32) {
     let mut p = POINT::default();
     let _ = unsafe { GetCursorPos(&mut p) };
@@ -38,6 +47,17 @@ pub fn move_to(x: i32, y: i32) -> Result<(), String> {
     unsafe { SetCursorPos(x, y) }.map_err(|e| e.message().to_string())?;
     std::thread::sleep(Duration::from_millis(12));
     Ok(())
+}
+
+/// 마우스를 진짜로 움직인 것처럼 옮긴다. 누른 채 끄는 동안에 쓴다.
+pub fn glide_to(x: i32, y: i32) -> Result<(), String> {
+    let g = |i| unsafe { GetSystemMetrics(i) };
+    let (l, t, w, h) = (g(SM_XVIRTUALSCREEN), g(SM_YVIRTUALSCREEN), g(SM_CXVIRTUALSCREEN).max(2), g(SM_CYVIRTUALSCREEN).max(2));
+    let mut m = mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0);
+    // 0~65535로 나눈 자리. 칸의 가운데를 가리켜야 한 픽셀 밀리지 않는다
+    let at = |v: i32, from: i32, size: i32| (((v - from) as i64 * 65536 + 32768) / size as i64) as i32;
+    (m.Anonymous.mi.dx, m.Anonymous.mi.dy) = (at(x, l, w), at(y, t, h));
+    send(&[m])
 }
 
 pub fn click(right: bool, times: u32) -> Result<(), String> {
@@ -59,6 +79,13 @@ pub fn button(down: bool) -> Result<(), String> {
 /// 양수면 아래로.
 pub fn wheel(notches: i32) -> Result<(), String> {
     send(&[mouse(MOUSEEVENTF_WHEEL, -120 * notches)])
+}
+
+/// 한 칸보다 잘게 굴린다. 120이 한 칸이고, 양수면 오른쪽과 아래로.
+pub fn wheel_by(dx: i32, dy: i32) -> Result<(), String> {
+    if dy != 0 { send(&[mouse(MOUSEEVENTF_WHEEL, -dy)])?; }
+    if dx != 0 { send(&[mouse(MOUSEEVENTF_HWHEEL, dx)])?; }
+    Ok(())
 }
 
 /// 글자 묶음 하나. 입력기 상태와 상관없이 그대로 들어간다.

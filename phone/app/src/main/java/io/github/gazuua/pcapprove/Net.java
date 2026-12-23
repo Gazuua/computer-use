@@ -26,6 +26,44 @@ final class Net {
     /** 서버 주소 (빌드할 때 넣는다 · 끝에 / 없음 · 예: https://my-pc.example.ts.net) */
     static final String SERVER = BuildConfig.SERVER;
 
+    /** 답 그대로 */
+    static final class Raw {
+        final int code;
+        final byte[] body;
+
+        Raw(int code, byte[] body) {
+            this.code = code;
+            this.body = body;
+        }
+    }
+
+    /** 원격 화면용: 답이 글이 아니다 · 연결을 끊지 않고 다음에 다시 쓴다 */
+    static Raw raw(String path, JSONObject body) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(SERVER + path).openConnection();
+        c.setConnectTimeout(8_000);
+        c.setReadTimeout(20_000);
+        c.setUseCaches(false);
+        c.setRequestProperty("X-Pc-Approve", "1");
+        if (body != null) {
+            c.setRequestMethod("POST");
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(body.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        int code = c.getResponseCode();
+        try (InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream()) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(64 * 1024);
+            byte[] buf = new byte[16 * 1024];
+            for (int n; in != null && (n = in.read(buf)) > 0; ) {
+                out.write(buf, 0, n);
+                if (out.size() > 16 * 1024 * 1024) throw new IOException("답이 너무 김");
+            }
+            return new Raw(code, out.toByteArray());
+        }
+    }
+
     static String read(InputStream in) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[4096];

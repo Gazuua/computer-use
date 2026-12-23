@@ -1,8 +1,10 @@
 //! 요청을 순서대로 처리한다. 한 번에 하나만 돈다.
+mod hand;
 mod web;
 
 use crate::chrome::Link;
 use crate::desk::{Card, Desk, now_ms};
+use crate::hand::Hand;
 use crate::input;
 use crate::phone::{Phone, random_hex};
 use crate::policy::{Gate, Policy, wipes_disk};
@@ -29,6 +31,7 @@ pub struct Worker {
     pol: Policy,
     desk: Arc<Desk>,
     link: Arc<Link>,
+    hand: Arc<Hand>,
     web: web::Web,
     /// 등록된 폰의 공개 열쇠 파일
     phone: PathBuf,
@@ -152,9 +155,9 @@ fn brief(text: &str) -> String {
 }
 
 impl Worker {
-    pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>) -> R<Worker> {
+    pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>, hand: Arc<Hand>) -> R<Worker> {
         Ok(Worker {
-            pol, desk, link, web: web::Web::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
+            pol, desk, link, hand, web: web::Web::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, cursor: (0, 0),
             wanted: None, pending: None, granted: None,
         })
@@ -162,7 +165,16 @@ impl Worker {
 
     pub fn handle(&mut self, req: Request) -> (Response, Vec<u8>) {
         let mut png = vec![];
+        // 사용자가 폰에서 비밀번호를 넣고 있을 수 있다. 끝날 때까지 보지도 건드리지도 않는다
+        if self.hand.busy() && !matches!(req, Request::Hand { mine: true, .. } | Request::Open { .. }) {
+            return (Response { ok: false, text: "사용자가 폰에서 직접 하는 중. 끝난 뒤 다시 하세요 (넘긴 일이면 wait로 기다림)".into(), bytes: 0 }, png);
+        }
         let r = match req {
+            Request::Hand { target, what, mine } => self.hand_offer(target.as_deref(), &what, mine),
+            Request::Open { code, key, sig, w, h } => self.hand_open(&code, &key, &sig, (w, h)),
+            // 사용자가 PC에서 직접 하고 대화로 알려 준 경우
+            Request::Approve { code, note } if !note.trim().is_empty() && self.desk.withdraw(&code, "완료", true, "사용자가 마쳤다고 함".into()) => { self.hand.take(&code); Ok("넘긴 일을 끝냄. look으로 이어서 하세요".into()) }
+            Request::Deny { code } if self.desk.withdraw(&code, "거절", false, "사용자가 거절함".into()) => { self.hand.take(&code); Ok("거절함".into()) }
             Request::Look { window: None, .. } => Ok(self.windows()),
             Request::Look { window: Some(w), all, find } => self.look(&w, all, find.as_deref()),
             Request::Do { steps } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps), vec![]) }
@@ -185,7 +197,7 @@ impl Worker {
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),
-            Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload => Ok(String::new()),
+            Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } => Ok(String::new()),
         };
         let (ok, text) = match r { Ok(t) => (true, t), Err(e) => (false, e) };
         (Response { ok, text, bytes: png.len() }, png)
