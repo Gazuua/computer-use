@@ -28,7 +28,8 @@ struct Job { id: u64, text: Vec<u8>, sent: bool }
 struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64 }
 
 /// `file`은 등록된 폰의 공개 열쇠.
-pub struct Droid { file: PathBuf, m: Mutex<State>, cv: Condvar }
+/// `turn`은 시키는 차례. 폰은 한 번에 하나만 한다.
+pub struct Droid { file: PathBuf, m: Mutex<State>, cv: Condvar, turn: Mutex<()> }
 
 /// 앞 네 바이트는 JSON의 길이, JSON 뒤는 그림.
 fn split(b: &[u8]) -> Option<(Value, Vec<u8>)> {
@@ -37,7 +38,7 @@ fn split(b: &[u8]) -> Option<(Value, Vec<u8>)> {
 }
 
 impl Droid {
-    pub fn new(file: PathBuf) -> Droid { Droid { file, m: Mutex::default(), cv: Condvar::new() } }
+    pub fn new(file: PathBuf) -> Droid { Droid { file, m: Mutex::default(), cv: Condvar::new(), turn: Mutex::default() } }
 
     fn lock(&self) -> MutexGuard<'_, State> { self.m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -100,7 +101,18 @@ impl Droid {
     }
 
     /// 폰에 일을 하나 시키고 결과를 받는다.
-    pub fn call(&self, op: &str, mut args: Value, limit: Duration) -> R<(Value, Vec<u8>)> {
+    pub fn call(&self, op: &str, args: Value, limit: Duration) -> R<(Value, Vec<u8>)> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
+        self.send(op, args, limit)
+    }
+
+    /// 다른 일을 하는 중이면 기다리지 않고 None.
+    pub fn try_call(&self, op: &str, args: Value, limit: Duration) -> Option<R<(Value, Vec<u8>)>> {
+        let _turn = match self.turn.try_lock() { Ok(t) => t, Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(), Err(_) => return None };
+        Some(self.send(op, args, limit))
+    }
+
+    fn send(&self, op: &str, mut args: Value, limit: Duration) -> R<(Value, Vec<u8>)> {
         if !self.known() { return Err("조작할 폰이 등록돼 있지 않음".into()); }
         let mut s = self.lock();
         s.count += 1;

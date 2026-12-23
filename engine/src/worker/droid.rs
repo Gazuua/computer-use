@@ -36,10 +36,13 @@ struct Screen { app: String, pkg: String, title: String, keyboard: bool, rolls: 
 
 #[derive(Default)]
 pub(super) struct Mob {
-    /// 지금 폰을 다루는 중. 창이나 탭을 다루기 시작하면 내린다
-    pub cur: bool,
     refs: HashMap<u64, u32>,
     els: HashMap<u32, Item>,
+}
+
+/// 세션마다 따로 두는 것.
+#[derive(Default)]
+pub(super) struct Mine {
     /// 마지막으로 보여 준 화면
     seen: Vec<(u32, Item)>,
     now: Screen,
@@ -50,12 +53,6 @@ pub(super) struct Mob {
 
 /// 단계가 가리키는 것
 enum On { El(Box<Item>), At(i32, i32), Screen }
-
-/// 폰을 가리키는 말인지: phone, 폰, `phone "카카오톡"`
-fn is_phone(spec: &str) -> bool {
-    let s = spec.trim();
-    s.eq_ignore_ascii_case("phone") || s == "폰" || Pick::parse(s).is_some_and(|p| p.is_phone())
-}
 
 /// 사용자가 직접 넣어야 하는 칸. 크롬 확장(page.js)의 `secret`과 같은 말이다.
 fn is_secret(label: &str) -> bool {
@@ -197,10 +194,10 @@ fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
 impl Worker {
     fn droid(&self, op: &str, args: Value) -> R<Value> { self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v) }
 
-    pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.mob.now.pkg) }
+    pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.me.mob.now.pkg) }
 
     fn droid_head(&self) -> String {
-        let s = &self.mob.now;
+        let s = &self.me.mob.now;
         let title = if s.title.is_empty() || s.title == s.app { s.app.clone() } else { format!("{} · {}", s.app, s.title) };
         format!("phone \"{}\" {}{}", squeeze(&title, 80), s.pkg, if s.keyboard { " [자판 열림]" } else { "" })
     }
@@ -209,13 +206,15 @@ impl Worker {
     pub(super) fn droid_line(&mut self) -> Option<String> {
         if !self.link_phone.known() { return None; }
         if !self.link_phone.up() { return Some("phone [끊김]".into()); }
-        Some(match self.link_phone.call("state", json!({}), Duration::from_secs(4)) {
-            Ok((v, _)) => {
+        // 다른 세션이 폰을 쓰는 중이면 기다리지 않는다
+        Some(match self.link_phone.try_call("state", json!({}), Duration::from_secs(4)) {
+            None => "phone [조작 중]".into(),
+            Some(Ok((v, _))) => {
                 let s = |k: &str| v[k].as_str().unwrap_or("");
                 let state = [("locked", " [잠김]"), ("off", " [화면 꺼짐]"), ("paused", " [사용자가 멈춤]")].iter().filter(|(k, _)| v[*k] == true).map(|(_, t)| *t).collect::<String>();
                 format!("phone \"{}\" {}{state}", squeeze(s("app"), 80), s("pkg"))
             }
-            Err(e) => format!("phone [{e}]"),
+            Some(Err(e)) => format!("phone [{e}]"),
         })
     }
 
@@ -232,19 +231,18 @@ impl Worker {
             let n = *self.mob.refs.entry(e.node).or_insert_with(|| { let n = self.next_ref; self.next_ref += 1; n });
             out.push((n, e.clone()));
         }
-        self.mob.now = Screen { app: s("app"), pkg: s("pkg"), title: s("title"), keyboard: v["ime"] == true, rolls: rolls(&v), items };
+        self.me.mob.now = Screen { app: s("app"), pkg: s("pkg"), title: s("title"), keyboard: v["ime"] == true, rolls: rolls(&v), items };
         Ok(out)
     }
 
     fn droid_keep(&mut self, els: &[(u32, Item)]) {
         for (n, e) in els { self.mob.els.insert(*n, e.clone()); }
-        self.mob.seen = els.to_vec();
-        self.mob.cur = true;
+        self.me.mob.seen = els.to_vec();
     }
 
     fn droid_page(&self, els: &[(u32, Item)], find: Option<&str>, max: usize) -> String {
         let q = find.map(str::to_lowercase);
-        let list: Vec<String> = els.iter().filter(|(_, e)| q.as_ref().is_none_or(|q| e.line.to_lowercase().contains(q))).map(|(n, e)| format!("e{n} {}", e.line)).collect();
+        let list: Vec<String> = els.iter().filter(|(_, e)| q.as_ref().is_none_or(|q| e.line.to_lowercase().contains(q))).map(|(n, e)| format!("p{n} {}", e.line)).collect();
         let mut out = vec![self.droid_head()];
         if list.is_empty() { out.push(if q.is_some() { "맞는 요소 없음" } else { "보이는 요소 없음. shot으로 확인하세요" }.into()); }
         let more = list.len().saturating_sub(max);
@@ -253,35 +251,34 @@ impl Worker {
         out.join("\n")
     }
 
-    /// 폰을 가리키는 말이면 그 화면. 아니면 None.
-    pub(super) fn droid_look(&mut self, spec: &str, find: Option<&str>) -> Option<R<String>> {
-        if !is_phone(spec) { self.mob.cur = false; return None; }
-        Some(self.droid_read(false).map(|els| { self.droid_keep(&els); self.mob.sure = false; self.droid_page(&els, find, LOOK_LINES) }))
+    pub(super) fn droid_look(&mut self, find: Option<&str>) -> R<String> {
+        let els = self.droid_read(false)?;
+        self.droid_keep(&els);
+        self.me.mob.sure = false;
+        Ok(self.droid_page(&els, find, LOOK_LINES))
     }
 
-    pub(super) fn droid_shot(&mut self, spec: &str, max: u32) -> Option<R<(String, Vec<u8>)>> {
-        if !is_phone(spec) { self.mob.cur = false; return None; }
-        Some(self.link_phone.call("shot", json!({ "max": max.clamp(200, 2576) }), Duration::from_secs(20)).map(|(v, jpg)| {
-            self.mob.scale = v["scale"].as_f64().unwrap_or(1.0);
-            self.mob.cur = true;
+    pub(super) fn droid_shot(&mut self, max: u32) -> R<(String, Vec<u8>)> {
+        self.link_phone.call("shot", json!({ "max": max.clamp(200, 2576) }), Duration::from_secs(20)).map(|(v, jpg)| {
+            self.me.mob.scale = v["scale"].as_f64().unwrap_or(1.0);
             (format!("phone {}x{}{}", v["w"], v["h"], if v["black"] == true { " · 검게 나옴. 이 앱은 화면 찍기를 막음" } else { "" }), jpg)
-        }))
+        })
     }
 
     pub(super) fn droid_changes(&mut self, ok: bool) -> Vec<String> {
-        let (app, title) = (self.mob.now.pkg.clone(), self.mob.now.title.clone());
-        let old: HashMap<u32, String> = self.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
+        let (app, title) = (self.me.mob.now.pkg.clone(), self.me.mob.now.title.clone());
+        let old: HashMap<u32, String> = self.me.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
         let els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
         self.droid_keep(&els);
-        self.mob.sure = false;
+        self.me.mob.sure = false;
         let kept = els.iter().filter(|(n, _)| old.contains_key(n)).count();
-        if old.is_empty() || app != self.mob.now.pkg || title != self.mob.now.title && kept * 2 < els.len() || kept * 4 < els.len() {
+        if old.is_empty() || app != self.me.mob.now.pkg || title != self.me.mob.now.title && kept * 2 < els.len() || kept * 4 < els.len() {
             return vec![self.droid_page(&els, None, MOVED_LINES)];
         }
         let mut lines: Vec<String> = els.iter().filter_map(|(n, e)| match old.get(n) {
             Some(o) if *o == e.line => None,
-            Some(_) => Some(format!("~ e{n} {}", e.line)),
-            None => Some(format!("+ e{n} {}", e.line)),
+            Some(_) => Some(format!("~ p{n} {}", e.line)),
+            None => Some(format!("+ p{n} {}", e.line)),
         }).collect();
         if old.len() > kept { lines.push(format!("- 사라진 요소 {}개", old.len() - kept)); }
         if lines.is_empty() { return vec![if ok { "화면 변화 없음. 눌렀는데 그대로면 \"mouse\":true로 (손가락으로 누름)" } else { "화면 변화 없음" }.into()]; }
@@ -295,20 +292,20 @@ impl Worker {
 
     /// 승인하러 간 사이 승인 앱이 앞에 와 있다. 하던 앱으로 돌아간다.
     fn droid_return(&mut self) -> R<()> {
-        if self.granted.is_none() || self.mob.now.pkg.is_empty() { return Ok(()); }
+        if self.granted.is_none() || self.me.mob.now.pkg.is_empty() { return Ok(()); }
         let v = self.droid("state", json!({}))?;
-        if v["pkg"] != self.mob.now.pkg.as_str() { self.droid("open", json!({ "what": self.mob.now.pkg }))?; }
+        if v["pkg"] != self.me.mob.now.pkg.as_str() { self.droid("open", json!({ "what": self.me.mob.now.pkg }))?; }
         Ok(())
     }
 
     /// 폰은 사용자도 쓴다. 보여 준 뒤에 다른 앱으로 넘어갔으면 누르거나 치지 않는다.
     fn droid_same(&mut self) -> R<()> {
-        if self.mob.sure || self.granted.is_some() { return Ok(()); }
-        if !self.mob.now.pkg.is_empty() {
+        if self.me.mob.sure || self.granted.is_some() { return Ok(()); }
+        if !self.me.mob.now.pkg.is_empty() {
             let v = self.droid("state", json!({}))?;
-            if v["pkg"] != self.mob.now.pkg.as_str() && v["locked"] != true { return Err(format!("보고 난 뒤 폰이 다른 앱으로 바뀜: \"{}\" → \"{}\". 사용자가 쓰는 중일 수 있음. 이어서 하려면 open부터", self.mob.now.app, v["app"].as_str().unwrap_or(""))); }
+            if v["pkg"] != self.me.mob.now.pkg.as_str() && v["locked"] != true { return Err(format!("보고 난 뒤 폰이 다른 앱으로 바뀜: \"{}\" → \"{}\". 사용자가 쓰는 중일 수 있음. 이어서 하려면 open부터", self.me.mob.now.app, v["app"].as_str().unwrap_or(""))); }
         }
-        self.mob.sure = true;
+        self.me.mob.sure = true;
         Ok(())
     }
 
@@ -339,7 +336,7 @@ impl Worker {
                     Ok(i) => {
                         let e = els[i].1.clone();
                         if was == Some((e.node, e.at)) {
-                            if self.mob.seen.is_empty() { self.droid_keep(&els); }
+                            if self.me.mob.seen.is_empty() { self.droid_keep(&els); }
                             self.mob.els.insert(els[i].0, e.clone());
                             return Ok(e);
                         }
@@ -354,70 +351,65 @@ impl Worker {
         }
     }
 
-    /// 번호나 줄이 가리키는 폰의 요소. 폰의 것이 아니면 None.
-    fn droid_on(&mut self, r: &str, here: bool) -> R<Option<Item>> {
+    /// 번호나 줄이 가리키는 폰의 요소.
+    fn droid_on(&mut self, r: &str) -> R<Item> {
         match Pick::parse(r) {
-            Some(p) if here && p.is_element() => self.droid_find(&p, r).map(Some),
-            Some(_) => Ok(None),
+            Some(p) if p.is_element() => self.droid_find(&p, r),
+            Some(_) => Err(format!("폰의 요소가 아님: {r}")),
             None => {
-                let e = r.strip_prefix('e').and_then(|n| n.parse::<u32>().ok()).and_then(|n| self.mob.els.get(&n)).cloned();
-                e.map(|e| self.droid_fresh(&e)).transpose()
+                let n: u32 = r.strip_prefix('p').and_then(|n| n.parse().ok()).ok_or_else(|| format!("폰의 요소 번호가 아님: {r}. 폰은 p12처럼 p로 시작함"))?;
+                let e = self.mob.els.get(&n).cloned().ok_or_else(|| format!("{r}를 모름. look을 다시 하세요"))?;
+                self.droid_fresh(&e)
             }
         }
     }
 
-    /// 지금 보이는지만 본다. 폰에서 볼 것이 아니면 None.
-    pub(super) fn droid_there(&mut self, p: &Pick, within: Option<&str>) -> Option<R<bool>> {
-        if p.is_phone() { return Some(self.droid_read(false).map(|_| p.any(&[Seen { kind: "phone", name: &self.mob.now.app, value: &self.mob.now.pkg, line: "" }]))); }
-        if !p.is_element() || !within.map_or(self.mob.cur, is_phone) { return None; }
-        Some(self.droid_read(false).map(|els| any(p, &els)))
+    /// 지금 보이는지만 본다.
+    pub(super) fn droid_there(&mut self, p: &Pick) -> R<bool> {
+        if self.lane == Lane::Pc {
+            // PC에서 할 단계의 조건이 폰의 앱일 때
+            let v = self.droid("state", json!({}))?;
+            return Ok(p.any(&[Seen { kind: "phone", name: v["app"].as_str().unwrap_or(""), value: v["pkg"].as_str().unwrap_or(""), line: "" }]));
+        }
+        let els = self.droid_read(false)?;
+        if p.is_phone() { return Ok(p.any(&[Seen { kind: "phone", name: &self.me.mob.now.app, value: &self.me.mob.now.pkg, line: "" }])); }
+        if !p.is_element() { return Err("폰에서 할 단계의 unless에는 폰의 요소나 phone \"앱\"을 적으세요".into()); }
+        Ok(any(p, &els))
     }
 
     pub(super) fn droid_line_of(&mut self, n: u32) -> Option<String> {
         self.mob.els.get(&n)?;
-        let at = self.mob.seen.iter().position(|(k, _)| *k == n)?;
-        Some(Pick::of(&seen(&self.mob.seen), at))
+        let at = self.me.mob.seen.iter().position(|(k, _)| *k == n)?;
+        Some(Pick::of(&seen(&self.me.mob.seen), at))
     }
-
-    pub(super) fn is_droid(spec: &str) -> bool { is_phone(spec) }
 
     // ---- 하기 ----
 
-    /// 이 단계가 폰에서 할 일이면 한다.
-    pub(super) fn droid_step(&mut self, s: &Step) -> Option<R<String>> {
-        if s.verbs() == ["wait"] { return None; }
-        let spec = s.r#in.as_deref().or(s.focus.as_deref()).or(s.close.as_deref());
-        // 어디인지 적지 않은 open은 늘 PC다
-        let here = match spec { Some(w) => is_phone(w), None => self.mob.cur && s.open.is_none() };
-        if spec.is_some() && !here { self.mob.cur = false; return None; }
-        let mine = |t: &Target| matches!(t, Target::Ref(r) if r.strip_prefix('e').and_then(|n| n.parse().ok()).is_some_and(|n: u32| self.mob.els.contains_key(&n)));
-        let used = [&s.click, &s.double, &s.right, &s.drag, &s.scroll].into_iter().flatten().any(mine) || [&s.set, &s.into].into_iter().flatten().any(|r| mine(&Target::Ref(r.clone())));
+    pub(super) fn droid_step(&mut self, s: &Step) -> R<String> {
         // 어느 화면에서나 같은 것은 그냥 한다
         let same = s.open.is_some() || s.focus.is_some() || s.wait_for.is_some() || s.key.as_deref().is_some_and(|k| matches!(k.to_lowercase().as_str(), "home" | "홈" | "recents" | "최근" | "notifications" | "알림"));
-        if (here || used) && !same && let Err(e) = self.droid_same() { return Some(Err(e)); }
+        if !same { self.droid_same()?; }
         let on = match [&s.click, &s.double, &s.right, &s.hover, &s.drag, &s.scroll].into_iter().flatten().next() {
-            Some(Target::At([x, y])) if here => { let k = if self.mob.scale > 0.0 { self.mob.scale } else { return Some(Err("좌표를 쓰기 전에 shot을 먼저 하세요".into())) }; Some(On::At((*x as f64 / k) as i32, (*y as f64 / k) as i32)) }
-            Some(Target::At(_)) => None,
-            Some(Target::Ref(r)) if here && is_phone(r) => Some(On::Screen),
-            Some(Target::Ref(r)) => match self.droid_on(r, here) { Ok(e) => e.map(|e| On::El(Box::new(e))), Err(e) => return Some(Err(e)) },
-            None => match s.set.as_ref().or(s.into.as_ref()) {
-                Some(r) => match self.droid_on(r, here) { Ok(e) => e.map(|e| On::El(Box::new(e))), Err(e) => return Some(Err(e)) },
-                None => here.then_some(On::Screen),
-            },
+            Some(Target::At([x, y])) => {
+                let k = self.me.mob.scale;
+                if k <= 0.0 { return Err("좌표를 쓰기 전에 shot을 먼저 하세요".into()); }
+                On::At((*x as f64 / k) as i32, (*y as f64 / k) as i32)
+            }
+            Some(Target::Ref(r)) if is_phone(r) => On::Screen,
+            Some(Target::Ref(r)) => On::El(Box::new(self.droid_on(r)?)),
+            None => match s.set.as_ref().or(s.into.as_ref()) { Some(r) => On::El(Box::new(self.droid_on(r)?)), None => On::Screen },
         };
-        let Some(on) = on else { self.mob.cur = false; return None };
-        (self.mob.cur, self.web.cur) = (true, None);
-        Some(self.droid_do(s, on))
+        self.droid_do(s, on)
     }
 
     fn droid_gate(&mut self, names: &[String]) -> R<()> {
         let gates: Vec<Gate> = names.iter().map(|n| self.pol.gate_within(n, 60, To::Here)).collect();
         if let Some(i) = gates.iter().position(|g| *g == Gate::UserOnly) { return Err(format!("\"{}\"은(는) 사용자가 직접 눌러야 함", names[i])); }
         let Some(i) = gates.iter().position(|g| *g == Gate::Ask) else { return Ok(()) };
-        let lines: Vec<String> = self.mob.now.items.iter().filter(|e| !e.secret && (e.kind != "button" || is_money(&e.name)))
+        let lines: Vec<String> = self.me.mob.now.items.iter().filter(|e| !e.secret && (e.kind != "button" || is_money(&e.name)))
             .map(|e| if e.value.is_empty() || e.value == e.name { e.name.clone() } else { format!("{}: {}", e.name, e.value) })
             .map(|l| squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty()).collect();
-        let s = &self.mob.now;
+        let s = &self.me.mob.now;
         let place = if s.title.is_empty() || s.title == s.app { format!("폰 · {}", s.app) } else { format!("폰 · {} · {}", s.app, squeeze(&s.title, 60)) };
         self.consent(Consent { what: names[i].clone(), place, facts: facts(&lines) })
     }
@@ -431,7 +423,7 @@ impl Worker {
     /// 틀이 여러 겹이면 내려갈 때는 바깥부터(제목이 먼저 접힌다), 올라갈 때는 안쪽부터.
     fn droid_scroll(&mut self, on: &On, down: bool, pages: u32, finger: bool) -> R<u32> {
         let order = |w: &Self| -> Vec<u64> {
-            let main = &w.mob.now.rolls;
+            let main = &w.me.mob.now.rolls;
             let mut ids = match on { On::El(e) => e.roll.filter(|r| !main.contains(r)).map_or_else(|| if e.roll.is_some() { main.clone() } else { vec![] }, |r| vec![r]), _ => main.clone() };
             if !down { ids.reverse(); }
             ids
@@ -442,7 +434,7 @@ impl Worker {
         for went in 0..pages {
             halted()?;
             loop {
-                let was = self.mob.now.items.clone();
+                let was = self.me.mob.now.items.clone();
                 let by = at >= ids.len();
                 // 맨 위에서 손가락으로 더 당기면 새로고침이 된다. 모두 더 못 간다고 했으면 거기까지
                 if by && !down && !lied { return Ok(went); }
@@ -452,7 +444,7 @@ impl Worker {
                     r => r?,
                 };
                 self.droid_read(false)?;
-                if moved(&was, &self.mob.now.items, down) { break; }
+                if moved(&was, &self.me.mob.now.items, down) { break; }
                 if by { return Ok(went); }
                 lied |= v.as_u64() != Some(0);
                 at += 1;
@@ -482,7 +474,7 @@ impl Worker {
             if matches!(on, On::Screen) { return Err("누를 요소 번호를 적으세요".into()); }
             let name = el.as_ref().map(|e| e.name.clone()).unwrap_or_default();
             if let Some(e) = &el {
-                if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && is_pin_pad(&self.mob.now.items.iter().map(|e| (0, e.clone())).collect::<Vec<_>>()) { return Err("비밀번호 숫자판은 사용자가 직접 눌러야 함".into()); }
+                if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && is_pin_pad(&self.me.mob.now.items.iter().map(|e| (0, e.clone())).collect::<Vec<_>>()) { return Err("비밀번호 숫자판은 사용자가 직접 눌러야 함".into()); }
                 let names = if e.names.is_empty() { vec![e.name.clone()] } else { e.names.clone() };
                 if !right { self.droid_gate(&names)?; }
             }
@@ -498,8 +490,8 @@ impl Worker {
         if s.hover.is_some() { return Err("폰에는 올려 두기가 없음".into()); }
         if s.drag.is_some() {
             let to = match &s.to {
-                Some(Target::At([x, y])) if self.mob.scale > 0.0 => ((*x as f64 / self.mob.scale) as i32, (*y as f64 / self.mob.scale) as i32),
-                Some(Target::Ref(r)) => self.droid_on(r, true)?.ok_or("drag의 to에는 폰의 요소 번호가 필요함")?.center(),
+                Some(Target::At([x, y])) if self.me.mob.scale > 0.0 => ((*x as f64 / self.me.mob.scale) as i32, (*y as f64 / self.me.mob.scale) as i32),
+                Some(Target::Ref(r)) => self.droid_on(r)?.center(),
                 _ => return Err("drag에는 to가 필요함".into()),
             };
             self.touch(&[spot, to], 400, 1, if s.mouse { HOLD } else { 0 })?;
@@ -510,7 +502,7 @@ impl Worker {
             let n = s.amount.unwrap_or(3).clamp(-60, 60);
             let pages = n.unsigned_abs().div_ceil(3).max(1);
             // 막 연 앱은 가라앉은 다음에
-            if matches!(on, On::Screen) { self.droid_read(self.mob.seen.is_empty())?; }
+            if matches!(on, On::Screen) { self.droid_read(self.me.mob.seen.is_empty())?; }
             let went = self.droid_scroll(&on, n >= 0, pages, s.mouse)?;
             return Ok(if went < pages { format!("{went}화면. 끝까지 옴") } else { format!("{went}화면") });
         }
@@ -541,14 +533,14 @@ impl Worker {
                 self.droid_return()?;
                 self.droid_focus()?;
                 // 초점이 단추에 있으면 Enter가 그것을 누른다
-                if key == "enter" && let Some(e) = self.mob.now.items.iter().find(|e| e.kind != "edit" && e.line.contains("[포커스]")).cloned() { self.droid_gate(&e.names)?; }
+                if key == "enter" && let Some(e) = self.me.mob.now.items.iter().find(|e| e.kind != "edit" && e.line.contains("[포커스]")).cloned() { self.droid_gate(&e.names)?; }
             }
             self.droid("key", json!({ "key": key }))?;
             return Ok(key.into());
         }
         if let Some(what) = &s.open {
             let v = self.droid("open", json!({ "what": what }))?;
-            (self.mob.now, self.mob.seen) = (Screen::default(), vec![]);
+            (self.me.mob.now, self.me.mob.seen) = (Screen::default(), vec![]);
             return Ok(format!("phone \"{}\" {}", v["app"].as_str().unwrap_or(""), v["pkg"].as_str().unwrap_or("")));
         }
         if s.focus.is_some() { return self.droid("wake", json!({})).map(|_| "폰 화면을 켬".into()); }

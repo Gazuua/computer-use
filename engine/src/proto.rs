@@ -42,6 +42,15 @@ pub enum Request {
     Status,
 }
 
+/// 요청과, 부른 세션. 「방금 쓰던 곳」을 세션마다 따로 기억하는 데만 쓴다. 비어 있으면 엔진이 찾는다.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Ask {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub who: String,
+    #[serde(flatten)]
+    pub req: Request,
+}
+
 /// 응답 한 줄(JSON) 뒤에 `bytes` 길이만큼 그림 데이터가 이어진다.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Response {
@@ -125,6 +134,17 @@ impl Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_is_optional() {
+        let a: Ask = serde_json::from_str(r#"{"cmd":"do","steps":[{"click":[1,2],"in":"w1"}],"who":"a"}"#).unwrap();
+        assert!(a.who == "a" && matches!(&a.req, Request::Do { steps } if steps[0].click == Some(Target::At([1, 2]))));
+        assert_eq!(serde_json::from_str::<Ask>(&serde_json::to_string(&a).unwrap()).unwrap().who, "a");
+        let a: Ask = serde_json::from_str(r#"{"cmd":"status"}"#).unwrap();
+        assert!(a.who.is_empty() && matches!(a.req, Request::Status));
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"cmd":"status"}"#);
+        assert!(serde_json::from_str::<Ask>(r#"{"cmd":"do","steps":[{"clik":"e1"}]}"#).is_err());
+    }
 
     #[test]
     fn step_forms() {

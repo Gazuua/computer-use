@@ -1,4 +1,4 @@
-//! 요청을 순서대로 처리한다. 한 번에 하나만 돈다.
+//! 요청을 순서대로 처리한다. PC와 폰에 하나씩 있고, 저마다 한 번에 하나만 한다.
 mod behind;
 mod droid;
 mod hand;
@@ -10,13 +10,14 @@ use crate::desk::{Card, Desk, now_ms};
 use crate::droid::Droid;
 use crate::hand::Hand;
 use crate::input;
+use crate::lane::{Each, Job, Lane, Recents, is_phone};
 use crate::phone::{Phone, random_hex};
 use crate::pick::Pick;
 use crate::policy::{Gate, Policy, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
 use crate::uia::{El, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,39 +33,63 @@ const TERM_LINES: usize = 400;
 
 type R<T> = Result<T, String>;
 
+/// 두 줄이 함께 쓰는 것.
+#[derive(Clone)]
+pub struct Shared {
+    pub pol: Policy,
+    pub log: PathBuf,
+    /// 등록된 폰의 공개 열쇠 파일
+    pub phone: PathBuf,
+    pub desk: Arc<Desk>,
+    pub link: Arc<Link>,
+    pub hand: Arc<Hand>,
+    /// 조작할 폰
+    pub droid: Arc<Droid>,
+    pub recents: Arc<Recents>,
+}
+
+/// 세션마다 따로 기억하는 것: 지금 다루는 곳과 마지막으로 보여 준 화면.
+#[derive(Default)]
+struct Mine {
+    cur: Option<Hwnd>,
+    /// 뒤에서 고른 글 칸. 다음에 칠 글과 키가 들어간다
+    aim: Option<El>,
+    seen: HashMap<Hwnd, HashMap<u32, String>>,
+    /// 터미널에서 마지막으로 읽은 화면
+    terms: HashMap<u32, Vec<String>>,
+    scale: HashMap<Hwnd, f64>,
+    /// 이번 do를 시작할 때 있던 창들
+    before: HashSet<Hwnd>,
+    web: web::Mine,
+    mob: droid::Mine,
+}
+
 pub struct Worker {
+    lane: Lane,
     pol: Policy,
     desk: Arc<Desk>,
     link: Arc<Link>,
     hand: Arc<Hand>,
     web: web::Web,
-    /// 조작할 폰
     link_phone: Arc<Droid>,
     mob: droid::Mob,
-    /// 등록된 폰의 공개 열쇠 파일
     phone: PathBuf,
-    uia: Uia,
+    /// PC 쪽에만 있다. 두 스레드가 한꺼번에 만들면 실패할 때가 있다
+    uia: Option<Uia>,
     log: PathBuf,
+    recents: Arc<Recents>,
+    /// 지금 시키는 세션과 그 세션의 것
+    who: String,
+    me: Mine,
+    others: Each<Mine>,
     wins: HashMap<u32, (Hwnd, u32)>,
     refs: HashMap<(Hwnd, Vec<i32>), u32>,
     next_ref: u32,
     els: HashMap<u32, El>,
-    seen: HashMap<Hwnd, HashMap<u32, String>>,
-    /// 터미널에서 마지막으로 읽은 화면
-    terms: HashMap<u32, Vec<String>>,
-    /// 마지막 Enter 뒤로 그 창에 친 글
+    /// 마지막 Enter 뒤로 그 창에 친 글. 누가 쳤든 Enter를 치면 함께 나간다
     typed: (Hwnd, String),
-    scale: HashMap<Hwnd, f64>,
-    cur: Option<Hwnd>,
-    /// 뒤에서 고른 글 칸. 다음에 칠 글과 키가 들어간다
-    aim: Option<El>,
     front: Option<behind::Front>,
     cursor: (i32, i32),
-    /// 이번 묶음을 시작할 때 있던 창들
-    before: HashSet<Hwnd>,
-    /// 최근에 해낸 단계들. 명령으로 저장할 때 쓴다. 파일로 남기지 않는다
-    recent: VecDeque<Step>,
-    recent_at: Option<replay::Place>,
     /// 이 단계가 가리키는 것이 나타나기를 기다릴 시간
     patience: Option<Duration>,
     /// 방금 멈춘 동작에 필요한 승인
@@ -79,7 +104,8 @@ pub struct Worker {
 #[derive(Clone, PartialEq)]
 struct Consent { what: String, place: String, facts: Vec<String> }
 
-struct Pending { card: Card, need: Consent, steps: Vec<Step> }
+/// `who`는 이 일을 시킨 세션. 승인은 다른 곳(폰, PC 화면)에서 올 수 있다.
+struct Pending { card: Card, need: Consent, steps: Vec<Step>, who: String }
 
 /// 승인 화면에 보여 줄 줄 수. 넘치면 몇 개가 더 있는지 적는다.
 const FACTS: usize = 30;
@@ -175,15 +201,35 @@ fn brief(text: &str) -> String {
 }
 
 impl Worker {
-    pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>, hand: Arc<Hand>, link_phone: Arc<Droid>) -> R<Worker> {
+    pub fn new(lane: Lane, s: Shared) -> R<Worker> {
         Ok(Worker {
-            pol, desk, link, hand, web: web::Web::default(), link_phone, mob: droid::Mob::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
-            seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, aim: None, front: None, cursor: (0, 0),
-            before: HashSet::new(), recent: VecDeque::new(), recent_at: None, patience: None, wanted: None, pending: None, granted: None,
+            lane, pol: s.pol, desk: s.desk, link: s.link, hand: s.hand, web: web::Web::default(), link_phone: s.droid, mob: droid::Mob::default(), phone: s.phone, uia: (lane == Lane::Pc).then(Uia::new).transpose()?, log: s.log, recents: s.recents,
+            who: String::new(), me: Mine::default(), others: Each::default(), wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
+            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, wanted: None, pending: None, granted: None,
         })
     }
 
-    pub fn handle(&mut self, req: Request) -> (Response, Vec<u8>) {
+    /// 온 차례대로 한다. 하나가 잘못돼도 다음 것은 한다.
+    pub fn serve(mut self, jobs: std::sync::mpsc::Receiver<Job>) {
+        for j in jobs {
+            self.enter(&j.who);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.handle(j.req, j.from, j.first)));
+            let _ = j.back.send(r.unwrap_or_else(|_| {
+                self.leave_front();
+                (self.granted, self.wanted, self.patience) = (None, None, None);
+                (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])
+            }));
+        }
+    }
+
+    /// 그 세션이 다루던 곳으로 바꾼다.
+    fn enter(&mut self, who: &str) {
+        if self.who == who { return; }
+        let next = self.others.take(who);
+        self.others.put(&std::mem::replace(&mut self.who, who.into()), std::mem::replace(&mut self.me, next));
+    }
+
+    fn handle(&mut self, req: Request, from: usize, first: bool) -> (Response, Vec<u8>) {
         let mut png = vec![];
         // 사용자가 폰에서 비밀번호를 넣고 있을 수 있다. 끝날 때까지 보지도 건드리지도 않는다
         if self.hand.busy() && !matches!(req, Request::Hand { mine: true, .. } | Request::Open { .. }) {
@@ -195,10 +241,9 @@ impl Worker {
             // 사용자가 PC에서 직접 하고 대화로 알려 준 경우
             Request::Approve { code, note } if !note.trim().is_empty() && self.desk.withdraw(&code, "완료", true, "사용자가 마쳤다고 함".into()) => { self.hand.take(&code); Ok("넘긴 일을 끝냄. look으로 이어서 하세요".into()) }
             Request::Deny { code } if self.desk.withdraw(&code, "거절", false, "사용자가 거절함".into()) => { self.hand.take(&code); Ok("거절함".into()) }
-            Request::Recent => Ok(self.recent_lines()),
             Request::Look { window: None, .. } => Ok(self.windows()),
             Request::Look { window: Some(w), all, find } => self.look(&w, all, find.as_deref()),
-            Request::Do { steps } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps), vec![]) }
+            Request::Do { steps } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps, from, first), vec![]) }
             Request::Approve { code, note } => match self.approve(&code, &note) {
                 Ok(p) => return (self.go(p), vec![]),
                 Err(e) => Err(e),
@@ -218,11 +263,13 @@ impl Worker {
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),
-            Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } | Request::DroidOpen { .. } | Request::DroidNext { .. } => Ok(String::new()),
+            Request::Recent | Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } | Request::DroidOpen { .. } | Request::DroidNext { .. } => Ok(String::new()),
         };
         let (ok, text) = match r { Ok(t) => (true, t), Err(e) => (false, e) };
         (Response { ok, text, bytes: png.len() }, png)
     }
+
+    fn uia(&self) -> R<&Uia> { self.uia.as_ref().ok_or_else(|| "폰 쪽에서는 창을 읽지 않음".into()) }
 
     // ---- 보기 ----
 
@@ -255,14 +302,14 @@ impl Worker {
                 None => Err(format!("{spec} 창을 모름. look을 먼저 하세요")),
             };
         }
-        if let Some(p) = Pick::parse(spec) { return replay::find_window(&p, spec, &self.before, self.patience); }
+        if let Some(p) = Pick::parse(spec) { return replay::find_window(&p, spec, &self.me.before, self.patience); }
         win::find(spec).map(|w| w.hwnd).ok_or_else(|| format!("창을 못 찾음: {spec}"))
     }
 
     fn read(&mut self, w: Hwnd) -> R<Vec<(u32, El)>> {
         let mut els = vec![];
-        for p in win::popups(w) { els.extend(self.uia.read(p).unwrap_or_default()); }
-        els.extend(self.uia.read(w)?);
+        for p in win::popups(w) { els.extend(self.uia()?.read(p).unwrap_or_default()); }
+        els.extend(self.uia()?.read(w)?);
         let mut used = HashSet::new();
         let mut out = Vec::with_capacity(els.len());
         for e in els {
@@ -281,23 +328,23 @@ impl Worker {
     }
 
     fn remember(&mut self, w: Hwnd, els: &[(u32, El)]) {
-        if self.els.len() > 30_000 { self.els.clear(); self.refs.clear(); self.seen.clear(); self.terms.clear(); }
+        if self.els.len() > 30_000 { self.els.clear(); self.refs.clear(); self.me.seen.clear(); self.me.terms.clear(); }
         for (n, e) in els {
             self.els.insert(*n, e.clone());
-            if let Some(t) = &e.screen { self.terms.insert(*n, t.clone()); }
+            if let Some(t) = &e.screen { self.me.terms.insert(*n, t.clone()); }
         }
-        self.seen.insert(w, els.iter().filter(|(_, e)| e.useful(false)).map(|(n, e)| (*n, e.line())).collect());
+        self.me.seen.insert(w, els.iter().filter(|(_, e)| e.useful(false)).map(|(n, e)| (*n, e.line())).collect());
     }
 
     fn look(&mut self, spec: &str, all: bool, find: Option<&str>) -> R<String> {
-        if let Some(r) = self.droid_look(spec, find) { return r; }
+        if self.lane == Lane::Phone { return self.droid_look(find); }
         if let Some(t) = self.tab_spec(spec)? { return self.web_look(t, all, find); }
-        self.web.cur = None;
+        self.me.web.cur = None;
         let w = self.window(spec)?;
         win::unfold(w);
         let els = self.read(w)?;
         self.remember(w, &els);
-        self.cur = Some(w);
+        self.me.cur = Some(w);
         Ok(self.page(w, &els, all, find, LOOK_LINES))
     }
 
@@ -321,26 +368,29 @@ impl Worker {
     }
 
     fn shot(&mut self, spec: &str, max: u32) -> R<(String, Vec<u8>)> {
-        if let Some(r) = self.droid_shot(spec, max) { return r; }
+        if self.lane == Lane::Phone { return self.droid_shot(max); }
         if let Some(t) = self.tab_spec(spec)? { return self.web_shot(t, max); }
-        self.web.cur = None;
+        self.me.web.cur = None;
         let w = self.window(spec)?;
         win::unfold(w);
         let s = crate::shot::take(w, max.clamp(200, 2576))?;
-        self.scale.insert(w, s.scale);
-        self.cur = Some(w);
+        self.me.scale.insert(w, s.scale);
+        self.me.cur = Some(w);
         Ok((format!("w{} {}x{}", self.win_id(w), s.w, s.h), s.png))
     }
 
     // ---- 하기 ----
 
-    fn run(&mut self, steps: &[Step]) -> Response {
+    fn run(&mut self, steps: &[Step], from: usize, first: bool) -> Response {
         let t = Instant::now();
-        let (user, busy) = (win::foreground(), self.in_use());
-        // 숨어 있다 다시 뜨는 창도 새 창이다 (트레이로 내려간 앱)
-        let before: HashSet<Hwnd> = win::list().into_iter().map(|w| w.hwnd).collect();
-        self.before = before.clone();
-        self.web.start();
+        let pc = (self.lane == Lane::Pc).then(|| {
+            // 숨어 있다 다시 뜨는 창도 새 창이다 (트레이로 내려간 앱)
+            (win::foreground(), self.in_use(), win::list().into_iter().map(|w| w.hwnd).collect::<HashSet<Hwnd>>())
+        });
+        if let Some((_, _, before)) = pc.as_ref().filter(|_| first) {
+            self.me.before = before.clone();
+            self.me.web.start();
+        }
         let mut out = vec![];
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {
@@ -349,11 +399,11 @@ impl Worker {
             let v = verb.unwrap_or("?");
             self.record(v, &r);
             match r {
-                Ok(m) => out.push(format!("{} {v}: {m}", i + 1)),
+                Ok(m) => out.push(format!("{} {v}: {m}", from + i + 1)),
                 Err(e) => {
                     out.push(match self.wanted.take() {
-                        Some(need) => format!("{} {v} 멈춤: {}", i + 1, self.hold(need, &steps[i..])),
-                        None => format!("{} {v} 실패: {e}", i + 1),
+                        Some(need) => format!("{} {v} 멈춤: {}", from + i + 1, self.hold(need, &steps[i..])),
+                        None => format!("{} {v} 실패: {e}", from + i + 1),
                     });
                     let left = steps.len() - i - 1;
                     if left > 0 { out.push(format!("남은 {left}개는 실행하지 않음")); }
@@ -364,8 +414,10 @@ impl Worker {
         }
         self.granted = None;
         let acted = t.elapsed().as_millis();
-        out.extend(self.changes(&before, ok));
-        self.give_back(user, busy, &before);
+        match &pc {
+            Some((user, busy, before)) => { out.extend(self.changes(before, ok)); self.give_back(*user, *busy, before); }
+            None => out.extend(self.droid_changes(ok)),
+        }
         out.push(format!("({acted}ms + 확인 {}ms)", t.elapsed().as_millis() - acted));
         Response { ok, text: out.join("\n"), bytes: 0 }
     }
@@ -378,24 +430,23 @@ impl Worker {
         for w in win::all().into_iter().filter(|w| !before.contains(w)) {
             if let Some(i) = win::info(w, &procs, front) { out.push(format!("새 창 {}", self.win_line(&i))); }
         }
-        if self.mob.cur { out.extend(self.droid_changes(ok)); return out; }
-        if let Some(t) = self.web.cur { out.extend(self.web_changes(t, ok)); return out; }
-        let Some(w) = self.cur else { return out };
-        let Some(old) = self.seen.get(&w).cloned() else {
+        if let Some(t) = self.me.web.cur { out.extend(self.web_changes(t, ok)); return out; }
+        let Some(w) = self.me.cur else { return out };
+        let Some(old) = self.me.seen.get(&w).cloned() else {
             if let Ok(els) = self.read(w) {
                 self.remember(w, &els);
                 out.push(self.page(w, &els, false, None, DIFF_LINES * 2));
             }
             return out;
         };
-        let was = self.terms.clone();
+        let was = self.me.terms.clone();
         let (mut lines, mut term) = (vec![], vec![]);
         for wait in [0, 250] {
             sleep(wait);
             let mut els = match self.read(w) {
                 Ok(v) => v,
                 Err(_) if win::pid_of(w) == 0 => {
-                    self.cur = None;
+                    self.me.cur = None;
                     // 전에 이미 닫힌 창이면 이번 일과 상관없다
                     if before.contains(&w) { out.push("창이 닫혔음".into()); }
                     return out
@@ -427,6 +478,11 @@ impl Worker {
                     None => lines.push(format!("+ e{n} {l}")),
                 }
             }
+            // 닫히는 중인 창은 속부터 비워진다
+            for _ in 0..if now.is_empty() && !old.is_empty() { 20 } else { 0 } {
+                if win::pid_of(w) == 0 { self.me.cur = None; out.push("창이 닫혔음".into()); return out; }
+                sleep(50);
+            }
             let gone = old.keys().filter(|n| !now.contains(n)).count();
             if gone > 0 { lines.push(format!("- 사라진 요소 {gone}개")); }
             self.remember(w, &els);
@@ -444,8 +500,8 @@ impl Worker {
         match t {
             Target::Ref(r) => Ok(Spot::El(Box::new(self.el(r, within)?))),
             Target::At([x, y]) => {
-                let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("좌표를 쓸 때는 in에 창을 적으세요")? };
-                let s = self.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
+                let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("좌표를 쓸 때는 in에 창을 적으세요")? };
+                let s = self.me.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
                 let r = win::rect(w);
                 Ok(Spot::At(w, r.left + (*x as f64 / s) as i32, r.top + (*y as f64 / s) as i32))
             }
@@ -466,7 +522,7 @@ impl Worker {
     }
 
     /// 누를 것의 이름. 좌표로 누를 때는 그 자리에 있던 가장 작은 요소.
-    fn name_at(&self, s: &Spot) -> String {
+    fn name_at(&mut self, s: &Spot) -> String {
         match s {
             Spot::El(e) if matches!(e.kind_name(), "edit" | "doc") => String::new(),
             Spot::El(e) => e.name.clone(),
@@ -474,11 +530,11 @@ impl Worker {
         }
     }
 
-    /// 그 자리에 있던, 이름이 있는 가장 작은 요소.
-    fn under(&self, w: Hwnd, x: i32, y: i32) -> Option<El> {
-        self.seen.get(&w)?.keys().filter_map(|n| self.els.get(n))
-            .filter(|e| !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
-            .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64).cloned()
+    /// 그 자리에 있는, 이름이 있는 가장 작은 요소. look 없이 shot만 보고 누를 수도 있어 지금 읽어서 본다.
+    fn under(&mut self, w: Hwnd, x: i32, y: i32) -> Option<El> {
+        self.read(w).ok()?.into_iter().map(|(_, e)| e)
+            .filter(|e| e.useful(false) && !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
+            .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64)
     }
 
     fn gate(&mut self, name: &str, w: Hwnd) -> R<()> {
@@ -501,7 +557,7 @@ impl Worker {
         // 위쪽 화살표로 부른 명령이나 사용자가 쳐 둔 것은 화면에만 있다
         let term = win::is_terminal(w);
         if term { sleep(60); }
-        for t in if term { self.uia.read(w).unwrap_or_default() } else { vec![] }.into_iter().filter_map(|e| e.screen) {
+        for t in if term { self.uia()?.read(w).unwrap_or_default() } else { vec![] }.into_iter().filter_map(|e| e.screen) {
             let Some(last) = t.last() else { continue };
             lines.push(format!("{last}{more}"));
             // 긴 명령은 다음 줄로 넘어간다
@@ -539,7 +595,7 @@ impl Worker {
         let is = |s: &str| { let s = s.trim().to_lowercase(); ["포맷", "format"].iter().any(|k| s == *k || s.starts_with(&format!("{k} ")) || s.starts_with(&format!("{k}("))) };
         if !is(&win::title(w)) && !is(name) { return false; }
         // 파일 시스템을 고르는 칸이 있어야 포맷 창이다. 끝났다는 알림 창에는 없다
-        let els = self.uia.read(w).unwrap_or_default();
+        let els = self.uia().and_then(|u| u.read(w)).unwrap_or_default();
         els.iter().any(|e| e.kind_name() == "combo") && (is(&win::title(w)) || els.iter().any(|e| e.kind_name() == "button" && ["취소", "cancel"].contains(&e.name.to_lowercase().as_str())))
     }
 
@@ -558,9 +614,9 @@ impl Worker {
             text += &format!("\n  폰 앱에 요청을 보냄{}. 결과: wait {code}", if self.desk.phone_near() { "" } else { " (지금은 폰이 연결돼 있지 않음)" });
         }
         text += &format!("\n  사용자가 대화에서 승인하면: approve {code} \"사용자가 한 말\"");
-        let card = Card { code, what: need.what.clone(), place: need.place.clone(), body, until };
+        let card = Card { lane: self.lane, code, what: need.what.clone(), place: need.place.clone(), body, until };
         self.desk.open(card.clone());
-        self.pending = Some(Pending { card, need, steps: steps.to_vec() });
+        self.pending = Some(Pending { card, need, steps: steps.to_vec(), who: self.who.clone() });
         text
     }
 
@@ -601,21 +657,24 @@ impl Worker {
     }
 
     fn go(&mut self, p: Pending) -> Response {
-        // PC의 승인 창이 버튼을 가리고 있을 수 있다. 닫히고 손이 마우스에서 떨어질 틈을 준다
-        for _ in 0..40 {
-            if !win::own_shown() { break; }
-            sleep(25);
+        self.enter(&p.who);
+        if self.lane == Lane::Pc && self.pol.ask_window {
+            // PC의 승인 창이 버튼을 가리고 있을 수 있다. 닫히고 손이 마우스에서 떨어질 틈을 준다
+            for _ in 0..40 {
+                if !crate::notice::asking(&p.card.code) { break; }
+                sleep(25);
+            }
+            sleep(300);
         }
-        if self.pol.ask_window { sleep(300); }
         self.granted = Some(p.need);
-        let r = self.run(&p.steps);
+        let r = self.run(&p.steps, 0, true);
         let end = if r.ok { "승인" } else if self.pending.is_some() { "다시 확인" } else { "실패" };
         self.desk.done(p.card, end, r.ok, r.text.clone());
         r
     }
 
     fn ask(&mut self, what: &str, w: Hwnd) -> R<()> {
-        let lines: Vec<String> = self.read(self.cur.unwrap_or(w)).unwrap_or_default().iter()
+        let lines: Vec<String> = self.read(self.me.cur.unwrap_or(w)).unwrap_or_default().iter()
             .filter(|(_, e)| e.useful(false) && !e.password && (e.kind_name() != "button" || is_money(&e.name)))
             .map(|(_, e)| match &e.value {
                 Some(v) if !v.is_empty() && *v != e.name => format!("{}: {v}", e.name),
@@ -634,7 +693,7 @@ impl Worker {
 
     fn target(&mut self, w: Hwnd) {
         // 메뉴 같은 임시 창은 본 창을 그대로 대상으로 둔다
-        if !win::title(w).is_empty() || self.cur.is_none() { self.cur = Some(w); }
+        if !win::title(w).is_empty() || self.me.cur.is_none() { self.me.cur = Some(w); }
     }
 
     fn unmoved(&self) -> R<()> {
@@ -656,15 +715,15 @@ impl Worker {
 
     /// 키보드를 받을 창을 앞에 두고, 비밀번호 칸이면 멈춘다. 포커스가 있는 요소의 이름을 돌려준다.
     fn keyboard(&mut self, within: &Option<String>) -> R<(Hwnd, String)> {
-        let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
-        self.cur = Some(w);
-        let aim = self.aim.take().filter(|a| a.hwnd == w);
+        let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
+        self.me.cur = Some(w);
+        let aim = self.me.aim.take().filter(|a| a.hwnd == w);
         self.take_front()?;
         win::activate(w)?;
         // 뒤에서 고른 칸이면 이제 진짜로 그 칸에 초점을 둔다
         if let Some(e) = aim { self.focus_on(&e)?; }
         win::check_front(win::pid_of(w))?;
-        let (name, password) = self.uia.focused().unwrap_or_default();
+        let (name, password) = self.uia()?.focused().unwrap_or_default();
         if password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
         Ok((w, name))
     }
@@ -679,8 +738,8 @@ impl Worker {
     }
 
     fn step(&mut self, s: &Step) -> R<String> {
-        if let Some(r) = self.droid_step(s) { self.aim = None; return r; }
-        if let Some(r) = self.web_step(s) { self.aim = None; return r; }
+        if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
+        if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
             let Some(t) = t else { continue };
             let spot = self.spot(t, &s.r#in)?;
@@ -751,7 +810,7 @@ impl Worker {
             if let Some(e) = &into {
                 self.target(e.hwnd);
                 self.take_front()?;
-                self.aim = None;
+                self.me.aim = None;
                 if !win::title(e.hwnd).is_empty() { win::activate(e.hwnd)?; }
                 self.focus_on(e)?;
                 within = None;
@@ -791,23 +850,23 @@ impl Worker {
             self.take_front()?;
             if let Some(f) = &mut self.front { f.stay = true; }
             win::activate(w)?;
-            self.cur = Some(w);
+            self.me.cur = Some(w);
             return Ok(win::title(w));
         }
         if let Some(what) = &s.open { return self.open(what); }
         if let Some(spec) = &s.close {
             let w = self.window(spec)?;
-            if s.new && self.before.contains(&w) { return Ok("전부터 열려 있던 창이라 둠".into()); }
+            if s.new && self.me.before.contains(&w) { return Ok("전부터 열려 있던 창이라 둠".into()); }
             let name = win::title(w);
             win::close(w)?;
             let t = Instant::now();
             while win::usable(w) { if t.elapsed() > Duration::from_secs(3) { return Err(format!("\"{name}\" 창이 닫히지 않음. 저장할지 묻고 있을 수 있음")); } sleep(50); }
-            if self.cur == Some(w) { self.cur = None; }
+            if self.me.cur == Some(w) { self.me.cur = None; }
             return Ok(name);
         }
         if let Some(q) = &s.wait_for {
-            let w = match &s.r#in { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
-            self.cur = Some(w);
+            let w = match &s.r#in { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
+            self.me.cur = Some(w);
             let (t, q) = (Instant::now(), q.to_lowercase());
             let limit = Duration::from_millis(s.wait.unwrap_or(5000).min(60_000));
             let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
@@ -848,7 +907,7 @@ impl Worker {
                 // 새 창이 사용자의 자판을 가로채지 않게 바로 돌려놓는다
                 if self.pol.background && self.front.is_none() && user != i.hwnd && self.in_use() && win::usable(user) { sleep(60); let _ = win::activate(user); }
                 sleep(300);
-                self.cur = Some(i.hwnd);
+                self.me.cur = Some(i.hwnd);
                 return Ok(format!("{} ({}ms)", self.win_line(&i), t.elapsed().as_millis()));
             }
         }
@@ -859,7 +918,7 @@ impl Worker {
         use windows::Win32::System::SystemInformation::GetLocalTime;
         let t = unsafe { GetLocalTime() };
         let (ok, m) = match r { Ok(m) => (true, m), Err(m) => (false, m) };
-        let app = if self.mob.cur { self.droid_host() } else if self.web.cur.is_some() { self.web.host() } else { self.cur.map(exe).unwrap_or_default() };
+        let app = if self.lane == Lane::Phone { self.droid_host() } else if self.me.web.cur.is_some() { self.web.host() } else { self.me.cur.map(exe).unwrap_or_default() };
         let line = serde_json::json!({
             "time": format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond), "app": app, "do": verb, "ok": ok, "result": mask(m),
         });

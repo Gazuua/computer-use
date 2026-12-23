@@ -9,7 +9,7 @@ impl Worker {
             None if self.hand.busy() => (Aim::Same, "이어서".to_string()),
             // 크롬이 꺼져 있으면 폰에서 고른다. 맨 앞에 있는 창을 마음대로 열지 않는다
             None => (self.hand.seen_tab().unwrap_or(Aim::Pick), "PC 화면".into()),
-            Some(t) if Self::is_droid(t) => return Err("폰에서 할 일은 넘길 것 없이 사용자가 폰에서 바로 하면 됨. 말로 부탁하고 끝났다고 하면 이어서 하세요".into()),
+            Some(t) if is_phone(t) => return Err("폰에서 할 일은 넘길 것 없이 사용자가 폰에서 바로 하면 됨. 말로 부탁하고 끝났다고 하면 이어서 하세요".into()),
             Some(t) => match self.tab_spec(t)? {
                 Some(n) => {
                     let v = self.chrome("tabs", serde_json::json!({}))?;
@@ -24,7 +24,7 @@ impl Worker {
         if what.is_empty() { return Err("사용자가 무엇을 하면 되는지 적으세요".into()); }
         let (code, (secret, key)) = (new_code(), pair());
         let body = serde_json::json!({ "kind": "hand", "code": code, "nonce": random_hex(16), "what": what, "place": place, "facts": [], "until": 0, "key": key }).to_string();
-        let card = Card { code: code.clone(), what: what.clone(), place: place.clone(), body: body.clone(), until: 0 };
+        let card = Card { lane: Lane::Pc, code: code.clone(), what: what.clone(), place: place.clone(), body: body.clone(), until: 0 };
         self.hand.offer(Offer { card: card.clone(), secret, aim });
         if mine { return Ok(serde_json::json!({ "code": code, "body": body }).to_string()); }
         self.desk.offer(card);

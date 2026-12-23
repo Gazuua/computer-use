@@ -1,20 +1,22 @@
 //! 상시 실행되는 엔진. 이 PC의 같은 사용자만 파이프로 말을 걸 수 있다.
 #![windows_subsystem = "windows"]
 use pc_engine::chrome::Link;
-use pc_engine::desk::Desk;
+use pc_engine::desk::{Card, Desk};
 use pc_engine::droid::Droid;
 use pc_engine::hand::Hand;
+use pc_engine::lane::{Lane, Lanes};
+use pc_engine::notice;
 use pc_engine::phone::Phone;
 use pc_engine::policy::Policy;
-use pc_engine::proto::{Request, Response};
-use pc_engine::worker::{STOP, Worker};
+use pc_engine::proto::{Ask, Request, Response};
+use pc_engine::worker::{STOP, Shared, Worker};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::*;
 use windows::Win32::Security::*;
@@ -31,8 +33,6 @@ use std::time::Duration;
 /// extension/manifest.json의 key에서 정해지는 확장 번호
 const EXTENSION: &str = "pgkbmammbmeccbbdllnnmjbnhcepipci";
 const HOST: &str = "io.github.gazuua.pc";
-
-type Job = (Request, Sender<(Response, Vec<u8>)>);
 
 fn arg(name: &str) -> Option<String> {
     let mut a = std::env::args();
@@ -54,14 +54,22 @@ fn my_sid() -> windows::core::Result<String> {
     }
 }
 
-fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand, droid: &Droid, phone: &std::path::Path) {
+/// 말을 건 프로그램을 켠 Claude Code 세션. 어느 것이든 모르면 빈 글이고, 그런 것끼리는 「방금 쓰던 곳」을 함께 쓴다.
+fn session(pipe: HANDLE) -> String {
+    let mut pid = 0;
+    if unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.is_err() { return String::new(); }
+    pc_engine::win::ancestor(pid, "claude.exe").map(|p| p.to_string()).unwrap_or_default()
+}
+
+fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, droid: &Droid, phone: &std::path::Path) {
     let mut f = unsafe { File::from_raw_handle(pipe.0) };
     let mut line = String::new();
     // 폰이 보내는 화면 그림까지 들어갈 만큼
     let read = BufReader::new((&mut f).take(1 << 24)).read_line(&mut line);
     if read.is_err() || line.is_empty() { return; }
     let say = |ok, text: String| (Response { ok, text, bytes: 0 }, vec![]);
-    let (mut head, body) = match serde_json::from_str::<Request>(&line) {
+    let mut who = String::new();
+    let (mut head, body) = match serde_json::from_str::<Ask>(&line).map(|a| { who = a.who; a.req }) {
         Err(e) => say(false, format!("요청 형식 오류: {e}")),
         // 여기 있는 것은 작업 중에도 바로 답한다
         Ok(Request::Bridge) => return link.attach(f),
@@ -86,9 +94,8 @@ fn serve(pipe: HANDLE, jobs: Sender<Job>, desk: &Desk, link: &Link, hand: &Hand,
             say(true, b.to_string())
         }
         Ok(req) => {
-            let (tx, rx) = channel();
-            let _ = jobs.send((req, tx));
-            rx.recv().unwrap_or_else(|_| say(false, "엔진 내부 오류".into()))
+            if who.is_empty() { who = session(pipe); }
+            lanes.handle(&who, req)
         }
     };
     head.bytes = body.len();
@@ -119,49 +126,51 @@ unsafe extern "system" {
     fn MessageBoxTimeoutW(owner: isize, text: *const u16, title: *const u16, style: u32, lang: u16, ms: u32) -> i32;
 }
 
-/// PC 화면의 승인 창. 폰이나 대화에서 먼저 끝나면 닫는다.
-/// 엔진은 자기 창을 보지도 누르지도 못한다. 조작을 시작하면 기다리던 요청도 취소된다.
-fn window(desk: Arc<Desk>, jobs: Sender<Job>, secs: u64) {
+/// PC 화면의 승인 창. 폰이나 대화에서 먼저 끝나면 닫는다. PC와 폰의 것이 함께 떠 있을 수 있다.
+/// 엔진은 자기 창을 보지도 누르지도 못한다. 같은 곳에서 다른 조작을 시작하면 기다리던 요청도 취소된다.
+fn window(desk: Arc<Desk>, lanes: Arc<Lanes>, secs: u64) {
     let mut rev = 0;
     loop {
         let (r, card) = desk.next(rev);
         rev = r;
-        let Some(card) = card else { continue };
-        let title = format!("PC 조작 승인 {}", card.code);
-        let body: serde_json::Value = serde_json::from_str(&card.body).unwrap_or_default();
-        let facts: String = body["facts"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{f}\n")).collect();
-        let text = format!("{}\n{}\n\n{facts}\n실행할까요?", card.what, card.place);
+        let (desk, lanes) = (desk.clone(), lanes.clone());
+        std::thread::spawn(move || ask(&desk, &lanes, card, secs));
+    }
+}
+
+fn ask(desk: &Desk, lanes: &Lanes, card: Card, secs: u64) {
+    let body: serde_json::Value = serde_json::from_str(&card.body).unwrap_or_default();
+    let facts: String = body["facts"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{f}\n")).collect();
+    let (text, title) = (HSTRING::from(format!("{}\n{}\n\n{facts}\n실행할까요?", card.what, card.place)), HSTRING::from(notice::ask_title(&card.code)));
+    let (tx, rx) = channel();
+    let code = card.code.clone();
+    notice::ask(&code, || {
+        // 앞에서 하던 조작을 기다리는 사이 끝났을 수 있다
+        if !desk.waiting(&code) { return false; }
         let left = if card.until == 0 { u64::MAX } else { card.until.saturating_sub(pc_engine::desk::now_ms()).max(1) };
         // u32::MAX는 제한 없음
         let ms = left.min(if secs == 0 { u64::MAX } else { secs * 1000 }).min(u32::MAX as u64) as u32;
-        let (tx, rx) = channel();
-        let (t, name) = (HSTRING::from(text), HSTRING::from(title));
-        let shown = name.clone();
         std::thread::spawn(move || {
             // 예/아니요, 경고, 기본 단추는 "아니요", 항상 위
-            let _ = tx.send(unsafe { MessageBoxTimeoutW(0, t.as_ptr(), shown.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000, 0, ms) });
+            let _ = tx.send(unsafe { MessageBoxTimeoutW(0, text.as_ptr(), title.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000, 0, ms) });
         });
-        loop {
-            let code = card.code.clone();
-            let req = match rx.recv_timeout(Duration::from_millis(50)) {
-                Ok(6) => Request::Approve { code, note: "(PC 승인 창에서 예)".into() },
-                Ok(7) => Request::Deny { code },
-                Ok(_) => break,
-                Err(_) if desk.waiting(&code) => continue,
-                Err(_) => {
-                    // 창이 막 뜨는 중이면 아직 못 찾을 수 있어 닫힐 때까지 되풀이한다
-                    while rx.recv_timeout(Duration::from_millis(50)).is_err() {
-                        if let Ok(w) = unsafe { FindWindowW(None, &name) } {
-                            let _ = unsafe { PostMessageW(Some(w), WM_COMMAND, WPARAM(7), LPARAM(0)) };
-                        }
-                    }
-                    break;
-                }
-            };
-            let (back, _) = channel();
-            let _ = jobs.send((req, back));
-            break;
-        }
+        true
+    });
+    loop {
+        let code = code.clone();
+        let req = match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(6) => Request::Approve { code, note: "(PC 승인 창에서 예)".into() },
+            Ok(7) => Request::Deny { code },
+            Ok(_) | Err(RecvTimeoutError::Disconnected) => return,
+            Err(_) if desk.waiting(&code) => continue,
+            Err(_) => {
+                // 창이 막 뜨는 중이면 아직 못 찾을 수 있어 닫힐 때까지 되풀이한다
+                while let Err(RecvTimeoutError::Timeout) = rx.recv_timeout(Duration::from_millis(50)) { notice::close(&code); }
+                return;
+            }
+        };
+        lanes.handle("", req);
+        return;
     }
 }
 
@@ -280,19 +289,18 @@ fn main() -> Result<(), String> {
     let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
 
     hotkey(policy.stop_key.clone());
-    let (tx, rx) = channel::<Job>();
+    let recents = Arc::default();
+    let (lanes, pc_jobs, phone_jobs) = Lanes::new(desk.clone(), Arc::clone(&recents));
+    let lanes = Arc::new(lanes);
     if policy.ask_window {
-        let (d, jobs, secs) = (desk.clone(), tx.clone(), policy.ask_seconds);
-        std::thread::spawn(move || window(d, jobs, secs));
+        let (d, l, secs) = (desk.clone(), lanes.clone(), policy.ask_seconds);
+        std::thread::spawn(move || window(d, l, secs));
     }
-    let (d, ph, li, ha, dr) = (desk.clone(), phone.clone(), link.clone(), hand.clone(), droid.clone());
-    std::thread::spawn(move || {
-        let mut w = match Worker::new(policy, log, ph, d, li, ha, dr) { Ok(w) => w, Err(_) => std::process::exit(2) };
-        for (req, back) in rx {
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(req)));
-            let _ = back.send(r.unwrap_or_else(|_| (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])));
-        }
-    });
+    let shared = Shared { pol: policy, log, phone: phone.clone(), desk: desk.clone(), link: link.clone(), hand: hand.clone(), droid: droid.clone(), recents };
+    for (lane, jobs) in [(Lane::Pc, pc_jobs), (Lane::Phone, phone_jobs)] {
+        let s = shared.clone();
+        std::thread::spawn(move || match Worker::new(lane, s) { Ok(w) => w.serve(jobs), Err(_) => std::process::exit(2) });
+    }
 
     let mut first = FILE_FLAG_FIRST_PIPE_INSTANCE;
     loop {
@@ -307,7 +315,7 @@ fn main() -> Result<(), String> {
             unsafe { let _ = CloseHandle(pipe); }
             continue;
         }
-        let (p, tx, desk, link, hand, droid, phone) = (pipe.0 as isize, tx.clone(), desk.clone(), link.clone(), hand.clone(), droid.clone(), phone.clone());
-        std::thread::spawn(move || serve(HANDLE(p as *mut _), tx, &desk, &link, &hand, &droid, &phone));
+        let (p, lanes, desk, link, hand, droid, phone) = (pipe.0 as isize, lanes.clone(), desk.clone(), link.clone(), hand.clone(), droid.clone(), phone.clone());
+        std::thread::spawn(move || serve(HANDLE(p as *mut _), &lanes, &desk, &link, &hand, &droid, &phone));
     }
 }

@@ -13,6 +13,7 @@ import os
 import time
 
 PIPE = os.environ.get("PC_PIPE", r"\\.\pipe\pc-engine")
+WHO = os.environ.get("PC_WHO") or os.environ.get("CLAUDE_PID", "")  # 부른 세션
 
 
 class PcError(Exception):
@@ -20,7 +21,7 @@ class PcError(Exception):
 
 
 def ask(cmd, **args):
-    line = json.dumps({"cmd": cmd, **args}, ensure_ascii=False).encode() + b"\n"
+    line = json.dumps({"cmd": cmd, "who": WHO, **args}, ensure_ascii=False).encode() + b"\n"
     for _ in range(100):
         try:
             f = open(PIPE, "r+b", buffering=0)

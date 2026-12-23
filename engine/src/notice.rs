@@ -1,14 +1,54 @@
 //! 앞에서 조작하는 동안 화면 위쪽에 띄우는 알림. 눌리지 않고 키보드도 받지 않는다.
 use crate::win::{h, work_area};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{HSTRING, w};
 
 static WINDOW: OnceLock<isize> = OnceLock::new();
 const TEXT: &str = "Claude가 앞에서 조작 중 · 마우스를 움직이면 멈춤";
+
+/// 진짜 마우스와 키보드를 쓰는 쪽과 승인 창을 띄우는 쪽이 번갈아 갖는다.
+/// 치는 도중에 승인 창이 떠서 초점을 가져가면 치던 글이 승인 창의 단추를 누를 수 있다.
+static STAGE: Mutex<()> = Mutex::new(());
+
+/// 갖고 있는 동안 떠 있던 승인 창은 숨어 있다.
+pub struct Stage { hidden: Vec<isize>, _turn: MutexGuard<'static, ()> }
+
+pub fn stage() -> Stage {
+    let turn = STAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let hidden: Vec<isize> = crate::win::dialogs();
+    for w in &hidden { let _ = unsafe { ShowWindow(h(*w), SW_HIDE) }; }
+    Stage { hidden, _turn: turn }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) { for w in &self.hidden { let _ = unsafe { ShowWindow(h(*w), SW_SHOWNA) }; } }
+}
+
+/// 승인 창의 제목.
+pub fn ask_title(code: &str) -> String { format!("PC 조작 승인 {code}") }
+
+fn ask_window(code: &str) -> Option<HWND> { unsafe { FindWindowW(None, &HSTRING::from(ask_title(code))) }.ok() }
+
+/// 그 번호의 승인 창이 떠 있는지. 엔진은 자기 창을 목록에 넣지 않아 스스로 누를 수 없다.
+pub fn asking(code: &str) -> bool { ask_window(code).is_some() }
+
+/// 승인 창을 닫는다. 누른 것으로 치지 않는다.
+pub fn close(code: &str) {
+    if let Some(w) = ask_window(code) { let _ = unsafe { PostMessageW(Some(w), WM_COMMAND, WPARAM(7), LPARAM(0)) }; }
+}
+
+/// 승인 창을 띄우는 일. 앞에서 조작하는 중이면 끝날 때까지 기다리고, 창이 뜰 때까지 조작이 시작되지 않게 한다. `show`는 띄웠는지를 준다.
+pub fn ask(code: &str, show: impl FnOnce() -> bool) {
+    let _turn = STAGE.lock().unwrap_or_else(|e| e.into_inner());
+    if !show() { return; }
+    // 만들어지고, 보이고, 초점을 가져가는 것이 차례로 일어난다. 초점은 못 가져갈 때도 있다
+    let until = |n: u32, f: &dyn Fn(HWND) -> bool| (0..n).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); ask_window(code).is_some_and(f) });
+    if until(100, &|w| unsafe { IsWindowVisible(w) }.as_bool()) { until(15, &|w| unsafe { GetForegroundWindow() } == w); }
+}
 
 pub fn show(on: bool) {
     if !on && WINDOW.get().is_none() { return; }

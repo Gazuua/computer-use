@@ -430,9 +430,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String state() {
             try {
-                JSONObject b = Board.get(), open = Board.open(), hand = Board.hand();
+                JSONObject b = Board.get(), hand = Board.hand();
                 JSONObject key = new JSONObject().put("digits", Signer.digits()).put("err", Signer.error());
-                return new JSONObject().put("link", LinkService.state).put("open", open == null ? JSONObject.NULL : open)
+                return new JSONObject().put("link", LinkService.state).put("opens", Board.opens())
                         .put("hand", hand == null ? JSONObject.NULL : hand).put("live", b.optString("live"))
                         .put("recent", b.optJSONArray("recent")).put("phone", Board.phone()).put("app", b.optInt("app"))
                         .put("key", key).put("notify", notifyOk()).put("battery", batteryOk())

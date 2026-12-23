@@ -1,11 +1,10 @@
-// 폰 조작 시험: 시험용 엔진 · 중계 · 가짜 폰(phone/ctl 의 앱과 같은 방식으로 붙는다). 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
+// 폰 조작 시험: 시험용 엔진 · 중계 · 가짜 폰(fake-phone.mjs). 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
 // node tools/test-droid.mjs
 import { spawn, spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Phone, poster } from './fake-phone.mjs';
 
 const bin = path.resolve(import.meta.dirname, '../engine/target/release');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-droid-'));
@@ -21,74 +20,18 @@ fs.writeFileSync(path.join(tmp, 'policy.toml'), 'ask_window = false\n');
 const file = path.join(tmp, 'droid.json');
 
 const kids = [], up = (exe, args) => { const k = spawn(exe, args, { env, stdio: 'ignore', windowsHide: true }); kids.push(k); return k; };
-const pc = (...a) => new Promise((done) => {
-  const k = spawn(path.join(bin, 'pc.exe'), a, { env, windowsHide: true, cwd: tmp }); let out = '';
+const by = (who, ...a) => new Promise((done) => {
+  const k = spawn(path.join(bin, 'pc.exe'), a, { env: { ...env, PC_WHO: who }, windowsHide: true, cwd: tmp }); let out = '';
   k.stdout.on('data', (d) => (out += d)); k.stderr.on('data', (d) => (out += d)); k.on('close', (code) => done({ code, out: out.trim() }));
 });
-const go = (...steps) => pc('do', JSON.stringify(steps));
+const pc = (...a) => by('a', ...a), go = (...steps) => pc('do', JSON.stringify(steps)), other = (...steps) => by('b', 'do', JSON.stringify(steps)); // 세션 a 와 b
 
-const post = (url, data, extra = {}) => {
-  let r;
-  const p = new Promise((done) => {
-    r = http.request({ host: '127.0.0.1', port: PORT, method: 'POST', path: url, headers: { Host: HOST, 'Tailscale-User-Login': LOGIN, 'X-Pc-Approve': '1', 'Content-Length': data.length, ...extra } }, (res) => {
-      const b = []; res.on('data', (d) => b.push(d)); res.on('end', () => done({ status: res.statusCode, body: Buffer.concat(b) })); res.on('error', () => done({ status: 0 }));
-    });
-    r.on('error', () => done({ status: 0 })); r.end(data);
-  });
-  p.cut = () => r.destroy();
-  return p;
-};
-const sha = (...p) => { const h = crypto.createHash('sha256'); for (const x of p) h.update(x); return h.digest(); };
-const ec = () => crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const spki = (k) => k.publicKey.export({ type: 'spki', format: 'der' }).toString('hex');
-
-/** phone/ctl 의 Link.kt · Crypt.kt 와 같은 일을 한다 */
-class Phone {
-  constructor(id = ec()) { this.id = id; this.done = []; this.runs = 0; this.on = false; }
-  async join(sign = this.id) {
-    const mine = ec(), eph = spki(mine);
-    const sig = crypto.sign('sha256', Buffer.from('pc-droid\n' + eph), sign.privateKey).toString('hex');
-    const r = await post('/api/droid/open', Buffer.from(JSON.stringify({ key: spki(this.id), name: '시험 폰', eph, sig })));
-    const j = JSON.parse(r.body.toString());
-    if (j.sid) {
-      const shared = crypto.diffieHellman({ privateKey: mine.privateKey, publicKey: crypto.createPublicKey({ key: Buffer.from(j.key, 'hex'), type: 'spki', format: 'der' }) });
-      const key = (way) => sha(`pc-hand ${way}\n`, shared, sha(`pc-droid ${j.sid} ${j.key}`), eph);
-      this.s = { sid: j.sid, up: key('up'), down: key('down'), n: 0 };
-    }
-    return { status: r.status, ...j };
-  }
-  static iv(n) { const b = Buffer.alloc(12); b.writeBigUInt64BE(BigInt(n), 4); return b; }
-  seal(json, blob = Buffer.alloc(0)) {
-    const t = Buffer.from(JSON.stringify(json)), len = Buffer.alloc(4); len.writeUInt32BE(t.length);
-    const c = crypto.createCipheriv('aes-256-gcm', this.s.up, Phone.iv(++this.s.n)); c.setAAD(Buffer.from('input'));
-    return Buffer.concat([c.update(Buffer.concat([len, t, blob])), c.final(), c.getAuthTag()]);
-  }
-  open(b) {
-    const n = Number(b.readBigUInt64BE(0)), d = crypto.createDecipheriv('aes-256-gcm', this.s.down, Phone.iv(n));
-    d.setAAD(Buffer.from('job')); d.setAuthTag(b.subarray(-16));
-    return JSON.parse(Buffer.concat([d.update(b.subarray(8, -16)), d.final()]).toString());
-  }
-  next(json, blob, wait = 20) { const data = this.seal(json, blob); return post(`/api/droid/next?sid=${this.s.sid}&n=${this.s.n}&wait=${wait}`, data); }
-  /** 끊길 때까지 시키는 일을 한다 */
-  async loop(world) {
-    this.on = true;
-    let back = [{ about: { name: '시험 폰' } }];
-    while (this.on) {
-      const p = this.next(...back); this.cur = p;
-      const r = await p;
-      if (r.status !== 200) { this.end = r.status; break; }
-      const j = this.open(r.body);
-      if (!j.id) { back = [{}]; continue; }
-      try { const v = world.run(j); back = v?.blob ? [{ id: j.id, ok: true, value: v.value }, v.blob] : [{ id: j.id, ok: true, value: v ?? null }]; }
-      catch (e) { back = [{ id: j.id, ok: false, error: String(e.message) }]; }
-    }
-  }
-  stop() { this.on = false; this.cur?.cut(); }
-}
+const post = poster(PORT, HOST, LOGIN);
 
 // 가짜 폰 화면
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 const world = {
+  slow: 0, // 폰이 답하는 데 걸리는 시간
   at: 'home', log: [], text: { 10: '' }, focus: 0, paid: 0, locked: false, price: '총 결제금액 12,000원', rows: ['우유 1L', '식빵'], next: 100,
   plain: false, off: 0, pushed: [],
   stuck: false, // 밀었다고 답하고 그대로인 앱
@@ -138,14 +81,14 @@ try {
   for (let i = 0; i < 40 && !(await post('/api/x', Buffer.alloc(0))).status; i++) await sleep(100);
 
   // 등록
-  const me = new Phone(), other = new Phone();
+  const me = new Phone(post), stranger = new Phone(post);
   const n = await me.join();
   check('등록 전에는 번호만 받고 안 붙음', n.new && /^\d{8}$/.test(n.digits) && !n.sid, JSON.stringify(n));
   check('등록한 폰이 없으면 목록에 안 나옴', !/^phone/m.test((await pc('look')).out) && (await pc('look', 'phone')).out.includes('등록'));
   fs.copyFileSync(path.join(tmp, 'pc-relay/droid.json'), file); // --droid 가 하는 일
   check('등록했지만 끊긴 폰', (await pc('status')).out.includes('폰 조작 끊김') && (await pc('look')).out.includes('phone [끊김]'));
-  check('다른 폰은 못 붙음', (await other.join()).new === true);
-  check('서명이 틀리면 거절', (await me.join(other.id)).status === 403);
+  check('다른 폰은 못 붙음', (await stranger.join()).new === true);
+  check('서명이 틀리면 거절', (await me.join(stranger.id)).status === 403);
   check('앱 표시 없으면 거절', (await post('/api/droid/open', Buffer.from('{}'), { 'X-Pc-Approve': '0' })).status === 403);
   const t0 = Date.now(), gone = await pc('look', 'phone');
   check('안 붙어 있으면 까닭을 알려 줌', gone.out.includes('연결돼 있지 않음') && Date.now() - t0 < 8000, gone.out);
@@ -160,7 +103,7 @@ try {
   // 읽고 누르기
   let o = (await go({ open: '가게', in: 'phone' })).out;
   console.log(o);
-  check('앱을 열면 그 화면이 나옴', o.includes('open: phone "가게" com.shop.test') && /e\d+ item "우유 1L, 2,900원"/.test(o), o);
+  check('앱을 열면 그 화면이 나옴', o.includes('open: phone "가게" com.shop.test') && /p\d+ item "우유 1L, 2,900원"/.test(o), o);
   check('비밀번호와 카드 칸은 표시만', o.includes('edit "카드 번호" [비밀번호]') && o.includes('edit "비밀" [비밀번호]') && o.includes('button [이름 없음: cart]'), o);
   check('한국어로도 부름, 찾기', (await pc('look', '폰', '--find', '식빵')).out.split('\n').length === 2);
   o = (await go({ set: ref(o, 'edit "검색"'), text: '두유' }, { key: 'enter' })).out;
@@ -237,6 +180,43 @@ try {
   world.at = 'pin';
   check('비밀번호 숫자판은 안 누름', (await go({ click: 'button "7"', in: 'phone' })).out.includes('숫자판'));
 
+  // PC와 폰을 함께
+  world.at = 'shop'; world.focus = 10; world.text[10] = ''; await pc('look', 'phone');
+  let began = Date.now();
+  const long = other({ wait: 2500 });
+  await sleep(150);
+  o = await go({ type: '가', in: 'phone' });
+  check('PC가 바쁜 동안에도 폰은 바로 함', o.code === 0 && Date.now() - began < 2000 && world.text[10] === '가', o.out);
+  check('PC에서 하던 것도 끝까지', (await long).out.includes('1 wait: 2500ms'), (await long).out);
+  world.slow = 1200; began = Date.now();
+  const tap = go({ key: 'back', in: 'phone' });
+  await sleep(200);
+  o = (await by('b', 'look')).out;
+  check('폰이 바쁘면 목록은 기다리지 않음', o.includes('phone [조작 중]') && Date.now() - began < 1200, o);
+  check('폰에서 하던 것도 끝까지', (await tap).code === 0, (await tap).out);
+  world.slow = 0;
+  o = (await other({ type: '남의 글' })).out;
+  check('다른 세션이 쓰던 폰에 치지 않음', o.includes('어느 창인지') && world.text[10] === '가', o);
+  await go({ type: '나' });
+  check('그 세션은 이어서 폰에 침', world.text[10] === '가나', world.text[10]);
+  await other({ key: 'home', in: 'phone' });
+  o = (await go({ type: '다' })).out;
+  check('다른 세션이 앱을 바꿨으면 멈춤', o.includes('다른 앱으로 바뀜') && world.text[10] === '가나', o);
+  world.at = 'home';
+  o = (await go({ wait: 1 }, { open: '가게', in: 'phone' }, { set: 'edit "검색"', text: '두유' }, { open: '없는 앱', in: 'phone' }, { wait: 1, in: 'w1' })).out;
+  check('섞인 묶음은 차례대로, 번호는 이어서', /^1 wait: /m.test(o) && /^2 open: phone "가게"/m.test(o) && /^3 set: /m.test(o) && /^4 open 실패/m.test(o) && o.includes('그 뒤 PC의 1개도 실행하지 않음'), o);
+  world.at = 'pay'; world.back = 'pay'; world.price = '총 결제금액 12,000원';
+  await pc('look', 'phone');
+  code = (await go({ click: 'button "결제하기"' })).out.match(/\[(\w{4})\]/)[1];
+  await other({ wait: 10, in: 'w1' });
+  const paid = world.paid, waiter = pc('wait', code);
+  o = (await by('b', 'approve', code, '응')).out;
+  check('PC를 조작해도 폰의 승인은 살아 있음', world.paid === paid + 1 && (await waiter).code === 0, o);
+  code = (await go({ click: 'button "결제하기"' })).out.match(/\[(\w{4})\]/)[1];
+  await other({ key: 'back', in: 'phone' });
+  check('폰을 조작하면 폰의 승인은 취소', (await pc('approve', code, '응')).code !== 0 && world.paid === paid + 1);
+  world.back = null;
+
   // 저장한 명령
   world.at = 'home';
   await go({ open: '가게', in: 'phone' }, { set: 'edit "검색"', text: '우유' }, { key: 'enter' });
@@ -261,7 +241,7 @@ try {
   const first = me.open((await p).body); // 일을 받았지만 답을 보내기 전에 끊겼다
   const again = me.open((await me.next({})).body);
   check('답을 못 보내고 끊기면 같은 번호로 다시 옴', first.op === 'key' && again.id === first.id && again.op === 'key', JSON.stringify([first, again]));
-  const old = me.s, fresh = new Phone(me.id);
+  const old = me.s, fresh = new Phone(post, me.id);
   await fresh.join();
   check('새 연결은 첫 말이 와야 바뀜', (await (async () => { me.s = old; const q = me.next({ id: again.id, ok: true, value: null }, undefined, 0); return q; })()).status === 200);
   run = fresh.loop(world);
@@ -270,7 +250,7 @@ try {
   const stuck = go({ key: 'home', in: 'phone' });
   fresh.stop(); await run; world.key = '';
   const q = fresh.next({}); const half = fresh.open((await q).body);
-  const back = new Phone(me.id); await back.join(); run = back.loop(world);
+  const back = new Phone(post, me.id); await back.join(); run = back.loop(world);
   o = (await stuck).out;
   check('하는 중에 폰 앱이 다시 켜지면 두 번 하지 않음', half.id && o.includes('다시 연결됨') && world.key === '', JSON.stringify(half) + o);
   const sealed = await post(`/api/droid/next?sid=${back.s.sid}&n=99999&wait=0`, Buffer.from('가짜'));

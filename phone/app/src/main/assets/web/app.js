@@ -86,10 +86,10 @@ function issues(s) {
 function askPage(s) {
   const out = [], iss = issues(s), rows = s.recent || [];
   if (iss.length) out.push($('section', 'card', ...iss));
-  const hand = s.hand && isMine(s) && handCard(s.hand), open = s.open && askCard(s.open, s);
-  if (open) out.push(open);
+  const hand = s.hand && isMine(s) && handCard(s.hand), open = (s.opens || []).map((o) => askCard(o, s)).filter(Boolean);
+  out.push(...open);
   if (hand) out.push(hand);
-  if (!open && !hand) out.push($('section', 'card', $('div', 'none', $('span', 'lamp l-idle'), '승인할 것 없음')));
+  if (!open.length && !hand) out.push($('section', 'card', $('div', 'none', $('span', 'lamp l-idle'), '승인할 것 없음')));
   if (rows.length) {
     out.push($('section', 'card', $('h3', 'sec', '기록 ', $('i', 'num', String(rows.length))), ...rows.map((r) => {
       const [l, w] = END[r.end] || END.실패;
@@ -124,7 +124,7 @@ function draw() {
   const s = read(), root = document.getElementById('app');
   document.documentElement.dataset.theme = s.dark ? 'dark' : 'light';
   document.documentElement.style.setProperty('--fs-k', s.scale || 1);
-  if (busy && s.open?.code !== busy && s.hand?.code !== busy) busy = '';
+  if (busy && !s.opens?.some((o) => o.code === busy) && s.hand?.code !== busy) busy = '';
   const old = root.querySelector('.ph-body'), top = old && old.dataset.tab === tab ? old.scrollTop : 0;
   const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : tab === 'screen' ? screenPage(s) : setPage(s)));
   body.dataset.tab = tab;
@@ -132,7 +132,7 @@ function draw() {
   link.setAttribute('aria-label', LINK[s.link] || '');
   const nav = (id, ic, name, n) => { const b = btn(tab === id ? 'on' : '', () => { tab = id; draw(); }, icon(ic), name, n ? $('span', 'ph-badge num', String(n)) : null); if (tab === id) b.setAttribute('aria-current', 'page'); return b; };
   root.replaceChildren($('header', 'ph-top', $('h1', 'ph-title', { ask: '승인', screen: 'PC 화면', set: '설정' }[tab]), link), body,
-    $('nav', 'ph-tabs', nav('ask', 'check', '승인', (s.open ? 1 : 0) + (s.hand ? 1 : 0)), nav('screen', 'screen', '화면', 0), nav('set', 'settings', '설정', 0)));
+    $('nav', 'ph-tabs', nav('ask', 'check', '승인', (s.opens?.length || 0) + (s.hand ? 1 : 0)), nav('screen', 'screen', '화면', 0), nav('set', 'settings', '설정', 0)));
   body.scrollTop = top;
 }
 

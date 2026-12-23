@@ -21,6 +21,8 @@ pub(super) struct Front {
     pub stay: bool,
     /// 앞에 온 크롬 창에서 원래 보이던 탭
     pub tab: Option<i64>,
+    /// 그동안 승인 창이 뜨거나 가리지 않게 한다
+    _stage: notice::Stage,
 }
 
 /// 칸에 글을 넣는 길. 창 번호가 있는 칸은 친 것처럼 한 자씩, 아니면 값을 통째로.
@@ -35,7 +37,7 @@ impl Worker {
     /// 진짜 마우스나 키보드를 쓰기 전에 부른다. 이미 빌렸으면 그새 사용자가 마우스를 움직였는지만 본다.
     pub(super) fn take_front(&mut self) -> R<()> {
         // 진짜로 누르고 나면 뒤에서 고른 칸은 더 이상 맞지 않는다
-        self.aim = None;
+        self.me.aim = None;
         if self.front.is_some() { return self.unmoved(); }
         if self.pol.background && self.in_use() {
             notice::show(true);
@@ -46,9 +48,16 @@ impl Worker {
                 sleep(50);
             }
         }
+        let stage = notice::stage();
         self.cursor = input::cursor();
-        self.front = Some(Front { user: win::foreground(), mouse: self.cursor, stay: false, tab: None });
+        self.front = Some(Front { user: win::foreground(), mouse: self.cursor, stay: false, tab: None, _stage: stage });
         Ok(())
+    }
+
+    /// 하다가 잘못됐을 때. 빌린 자리를 놓기만 한다.
+    pub(super) fn leave_front(&mut self) {
+        notice::show(false);
+        self.front = None;
     }
 
     /// 한 묶음이 끝났을 때. `user`와 `busy`는 시작할 때 앞에 있던 창과, 사용자가 쓰고 있었는지.
@@ -59,12 +68,12 @@ impl Worker {
         let now = win::foreground();
         let Some(f) = front else {
             // 뒤에서 했는데 앱이나 새로 뜬 창이 스스로 앞에 나왔다
-            let ours = !before.contains(&now) || self.cur.is_some_and(|w| win::pid_of(w) == win::pid_of(now));
+            let ours = !before.contains(&now) || self.me.cur.is_some_and(|w| win::pid_of(w) == win::pid_of(now));
             if now != user && now != 0 && ours && win::usable(user) { let _ = win::activate(user); }
             return;
         };
         // 펼쳐 둔 메뉴는 앞에서 물러나면 닫힌다. 다음에 그 메뉴를 누르려는 것이다
-        if f.stay || self.cur.is_some_and(|w| w != f.user && !win::popups(w).is_empty()) { return; }
+        if f.stay || self.me.cur.is_some_and(|w| w != f.user && !win::popups(w).is_empty()) { return; }
         if let Some(t) = f.tab { let _ = self.chrome("show", serde_json::json!({ "tab": t })); }
         if now != f.user && win::usable(f.user) { let _ = win::activate(f.user); }
         if input::cursor() == self.cursor { let _ = input::move_to(f.mouse.0, f.mouse.1); }
@@ -80,13 +89,13 @@ impl Worker {
     /// 글 칸을 누르는 것은 다음에 칠 곳을 정하는 일이다. 뒤에서 칠 수 있는 칸이면 기억만 해 둔다.
     pub(super) fn aim_at(&mut self, s: &Step, e: &El) -> bool {
         let ok = self.quiet(s) && !e.password && self.way(e).is_some();
-        self.aim = ok.then(|| e.clone());
+        self.me.aim = ok.then(|| e.clone());
         ok
     }
 
     fn aimed(&self, s: &Step) -> Option<El> {
-        let w = match &s.r#in { Some(x) => self.window(x).ok()?, None => self.cur? };
-        self.aim.clone().filter(|a| a.hwnd == w && win::usable(w))
+        let w = match &s.r#in { Some(x) => self.window(x).ok()?, None => self.me.cur? };
+        self.me.aim.clone().filter(|a| a.hwnd == w && win::usable(w))
     }
 
     /// 뒤에서 할 수 없으면 None. 그때까지 칸에는 아무것도 들어가지 않는다.
@@ -114,7 +123,7 @@ impl Worker {
         if let Err(x) = sent.and_then(|_| check_typed(text, &now)) { return Some(Err(x)); }
         if self.typed.0 != e.hwnd { self.typed = (e.hwnd, String::new()); }
         self.typed.1.push_str(text.rsplit(['\n', '\r']).next().unwrap_or(""));
-        self.aim = Some(e);
+        self.me.aim = Some(e);
         Some(Ok(format!("{}자 입력 (뒤에서)", text.chars().count())))
     }
 
@@ -130,7 +139,7 @@ impl Worker {
     pub(super) fn scroll_behind(&mut self, s: &Step, spot: &Spot, n: i32) -> Option<R<String>> {
         if !self.quiet(s) { return None; }
         let e = match spot { Spot::El(e) => (**e).clone(), Spot::At(w, x, y) => self.under(*w, *x, *y)? };
-        let at = self.uia.scroll(&e, n)?;
+        let at = self.uia().ok()?.scroll(&e, n)?;
         self.target(e.hwnd);
         Some(Ok(format!("{n}칸, 위치 {at:.0}%")))
     }

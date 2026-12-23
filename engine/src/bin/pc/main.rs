@@ -2,7 +2,7 @@
 mod cmds;
 mod mcp;
 
-use pc_engine::proto::{Request, Response};
+use pc_engine::proto::{Ask, Request, Response};
 use pc_engine::saved::Saved;
 use std::io::{BufRead, BufReader, Read, Write};
 
@@ -88,10 +88,13 @@ fn save(name: Option<&str>, body: Option<Saved>) -> Result<String, String> {
     }
 }
 
+/// 이것을 부른 Claude Code 세션. 없으면 엔진이 누가 켰는지 거슬러 올라가 찾는다.
+fn who() -> String { ["PC_WHO", "CLAUDE_PID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default() }
+
 /// 엔진에 한 번 묻고 답을 받는다. 그림이 있으면 뒤에 따라온다.
 fn send(req: &Request) -> Result<(Response, Vec<u8>), String> {
     let mut f = connect()?;
-    let mut line = serde_json::to_vec(req).map_err(|e| e.to_string())?;
+    let mut line = serde_json::to_vec(&Ask { who: who(), req: req.clone() }).map_err(|e| e.to_string())?;
     line.push(b'\n');
     f.write_all(&line).map_err(|e| e.to_string())?;
     let mut r = BufReader::new(f);

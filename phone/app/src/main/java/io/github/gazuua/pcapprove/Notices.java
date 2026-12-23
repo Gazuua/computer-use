@@ -9,9 +9,17 @@ import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.service.notification.StatusBarNotification;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** 알림: 승인할 것 하나(「승인」 · 「거절」) · 늘 떠 있는 연결 알림 */
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** 알림: 승인할 것(「승인」 · 「거절」) · 늘 떠 있는 연결 알림 */
 final class Notices {
     private Notices() {}
 
@@ -53,12 +61,12 @@ final class Notices {
         nm(c).cancel(code, HAND_ID);
     }
 
-    /** 이미 떠 있으면 true. 다른 번호의 것은 지운다 */
-    private static boolean keep(Context c, int id, String code) {
-        boolean shown = false;
+    /** 떠 있는 것들의 번호. codes 에 없는 것은 지운다 */
+    private static Set<String> keep(Context c, int id, Collection<String> codes) {
+        Set<String> shown = new HashSet<>();
         for (StatusBarNotification s : nm(c).getActiveNotifications()) {
             if (s.getId() != id) continue;
-            if (code.equals(s.getTag())) shown = true;
+            if (codes.contains(s.getTag())) shown.add(s.getTag());
             else nm(c).cancel(s.getTag(), id);
         }
         return shown;
@@ -73,7 +81,7 @@ final class Notices {
     private static void hand(Context c) {
         JSONObject o = Board.hand();
         String code = o == null ? "" : o.optString("code");
-        if (keep(c, HAND_ID, code) || o == null) return;
+        if (!keep(c, HAND_ID, Collections.singleton(code)).isEmpty() || o == null) return;
         JSONObject b = Board.body(o);
         PendingIntent go = open(c, MainActivity.EXTRA_HAND, code);
         nm(c).notify(code, HAND_ID, base(c, CH_ASK).setContentTitle(b.optString("what")).setContentText(b.optString("place")).setSubText("직접 할 일")
@@ -85,9 +93,14 @@ final class Notices {
     /** 지금 승인할 것에 알림을 맞춘다: 새것은 띄우고 · 끝난 것은 지운다 */
     static void sync(Context c) {
         hand(c);
-        JSONObject o = Board.open();
-        String code = o == null ? "" : o.optString("code");
-        if (keep(c, ASK_ID, code) || o == null) return;
+        JSONArray a = Board.opens();
+        List<String> codes = new ArrayList<>();
+        for (int i = 0; i < a.length(); i++) codes.add(a.optJSONObject(i).optString("code"));
+        Set<String> shown = keep(c, ASK_ID, codes);
+        for (int i = 0; i < a.length(); i++) if (!shown.contains(codes.get(i))) ask(c, a.optJSONObject(i), codes.get(i));
+    }
+
+    private static void ask(Context c, JSONObject o, String code) {
         JSONObject b = Board.body(o);
         String facts = Board.facts(b, "\n"), place = b.optString("place");
         Notification.Builder n = base(c, CH_ASK)

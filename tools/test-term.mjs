@@ -80,6 +80,8 @@ try {
   r = pc('approve', code(r), '응');
   check('승인하면 눌림', r.code === 0 && r.out.includes('눌림'), r.out);
 } catch (e) { bad++; console.log('FAIL', e.message); } finally {
+  // 도중에 실패했으면 터미널이 남는다. 남은 창은 다음 시험이 잡는다
+  for (const t of ['pc-term-wt', 'pc-term-old']) act({ close: t });
   for (const k of kids) k.kill();
   // 실패하면 콘솔 창이 남는다. 이 시험 폴더의 것만 닫는다
   spawnSync('pwsh', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '*${path.basename(tmp)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`]);

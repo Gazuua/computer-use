@@ -18,7 +18,20 @@ pub fn h(w: Hwnd) -> HWND {
 }
 
 /// 프로세스 목록의 이름만 본다. 프로세스를 열지 않는다.
-pub fn processes() -> Procs {
+pub fn processes() -> Procs { family().into_iter().map(|(pid, (_, name))| (pid, name)).collect() }
+
+/// 그 프로그램을 켠 것들을 거슬러 올라가며 그 이름인 것을 찾는다.
+pub fn ancestor(mut pid: u32, name: &str) -> Option<u32> {
+    let all = family();
+    for _ in 0..32 {
+        pid = all.get(&pid)?.0;
+        if all.get(&pid)?.1.eq_ignore_ascii_case(name) { return Some(pid); }
+    }
+    None
+}
+
+/// 번호 -> (켠 것의 번호, 이름)
+fn family() -> HashMap<u32, (u32, String)> {
     let mut out = HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
@@ -26,7 +39,7 @@ pub fn processes() -> Procs {
         let mut ok = Process32FirstW(snap, &mut e).is_ok();
         while ok {
             let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-            out.insert(e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n]));
+            out.insert(e.th32ProcessID, (e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
             ok = Process32NextW(snap, &mut e).is_ok();
         }
         let _ = CloseHandle(snap);
@@ -149,9 +162,9 @@ pub fn all() -> Vec<Hwnd> {
     v
 }
 
-/// 엔진이 띄운 승인 창이 떠 있는지. 엔진은 자기 창을 목록에 넣지 않아 스스로 누를 수 없다.
-pub fn own_shown() -> bool {
-    all().into_iter().any(|w| pid_of(w) == std::process::id() && shown(w))
+/// 엔진이 띄운 승인 창들.
+pub fn dialogs() -> Vec<Hwnd> {
+    all().into_iter().filter(|w| pid_of(*w) == std::process::id() && shown(*w) && class(*w) == "#32770").collect()
 }
 
 /// 창을 1픽셀 옮겼다 되돌린다. 크롬이 보이는지를 다시 따져 보게 한다.

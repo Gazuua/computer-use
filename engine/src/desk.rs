@@ -1,4 +1,5 @@
-//! 승인을 기다리는 일 하나와 끝난 일들. 폰 앱(중계)과 `pc wait`가 여기를 본다.
+//! 승인을 기다리는 일(PC와 폰에 하나씩)과 끝난 일들. 폰 앱(중계)과 `pc wait`가 여기를 본다.
+use crate::lane::Lane;
 use crate::proto::Response;
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -12,12 +13,13 @@ pub fn now_ms() -> u64 {
 
 /// 폰에 보여 주고 서명받는 것. `body`의 글자 하나까지 그대로 서명한다. `until`이 0이면 시간 제한이 없다.
 #[derive(Clone, Debug)]
-pub struct Card { pub code: String, pub what: String, pub place: String, pub body: String, pub until: u64 }
+pub struct Card { pub lane: Lane, pub code: String, pub what: String, pub place: String, pub body: String, pub until: u64 }
 
 struct Done { card: Card, end: String, ok: bool, at: u64, reply: Response }
 
 /// `hand`는 사용자가 폰에서 직접 할 일, `live`는 지금 하고 있는 것의 번호
-struct Board { rev: u64, open: Option<Card>, hand: Option<Card>, live: String, busy: String, done: VecDeque<Done>, seen: Option<Instant> }
+/// `open`은 먼저 온 것부터, 올린 때의 `rev`와 함께. `busy`는 승인받아 하는 중인 것들
+struct Board { rev: u64, open: Vec<(u64, Card)>, hand: Option<Card>, live: String, busy: Vec<String>, done: VecDeque<Done>, seen: Option<Instant> }
 
 pub struct Desk { m: Mutex<Board>, cv: Condvar }
 
@@ -26,13 +28,13 @@ impl Default for Desk { fn default() -> Self { Desk::new() } }
 impl Desk {
     pub fn new() -> Desk {
         // 시각에서 시작하면 엔진을 다시 켜도 폰이 기억하는 번호보다 크다
-        Desk { m: Mutex::new(Board { rev: now_ms(), open: None, hand: None, live: String::new(), busy: String::new(), done: VecDeque::new(), seen: None }), cv: Condvar::new() }
+        Desk { m: Mutex::new(Board { rev: now_ms(), open: vec![], hand: None, live: String::new(), busy: vec![], done: VecDeque::new(), seen: None }), cv: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Board> {
         let mut b = self.m.lock().unwrap_or_else(|e| e.into_inner());
-        if b.open.as_ref().is_some_and(|c| c.until != 0 && c.until <= now_ms()) {
-            let c = b.open.take().unwrap();
+        while let Some(i) = b.open.iter().position(|(_, c)| c.until != 0 && c.until <= now_ms()) {
+            let (_, c) = b.open.remove(i);
             Self::finish(&mut b, c, "만료", false, "시간이 지나 승인이 만료됨".into());
             self.cv.notify_all();
         }
@@ -47,25 +49,26 @@ impl Desk {
 
     pub fn open(&self, card: Card) {
         let mut b = self.lock();
-        if let Some(old) = b.open.take() { Self::finish(&mut b, old, "취소", false, "다른 조작을 해서 취소됨".into()); }
-        b.open = Some(card);
+        if let Some(i) = b.open.iter().position(|(_, c)| c.lane == card.lane) { let (_, old) = b.open.remove(i); Self::finish(&mut b, old, "취소", false, "다른 조작을 해서 취소됨".into()); }
         b.rev += 1;
+        let rev = b.rev;
+        b.open.push((rev, card));
         self.cv.notify_all();
     }
 
     /// 기다리던 일을 끝낸다. 이미 끝났거나 만료됐으면 None.
     pub fn take(&self, code: &str) -> Option<Card> {
         let mut b = self.lock();
-        if b.open.as_ref().is_none_or(|c| c.code != code) { return None; }
+        let i = b.open.iter().position(|(_, c)| c.code == code)?;
         b.rev += 1;
-        b.busy = code.into();
+        b.busy.push(code.into());
         self.cv.notify_all();
-        b.open.take()
+        Some(b.open.remove(i).1)
     }
 
     pub fn done(&self, card: Card, end: &str, ok: bool, text: String) {
         let mut b = self.lock();
-        b.busy.clear();
+        b.busy.retain(|c| *c != card.code);
         Self::finish(&mut b, card, end, ok, text);
         drop(b);
         self.cv.notify_all();
@@ -106,18 +109,21 @@ impl Desk {
         self.cv.notify_all();
     }
 
-    /// 지금 기다리는 일. `since`와 달라질 때까지 기다린다.
-    pub fn next(&self, since: u64) -> (u64, Option<Card>) {
+    /// `since` 뒤에 올라온 것. 없으면 올라올 때까지 기다린다.
+    pub fn next(&self, since: u64) -> (u64, Card) {
         let mut b = self.lock();
-        while b.rev == since {
+        loop {
+            if let Some(n) = b.open.iter().find(|(r, _)| *r > since) { return n.clone(); }
             drop(self.cv.wait_timeout(b, Duration::from_secs(5)).unwrap_or_else(|e| e.into_inner()));
             b = self.lock();
         }
-        (b.rev, b.open.clone())
     }
 
+    /// 그 번호를 기다리는 곳.
+    pub fn lane(&self, code: &str) -> Option<Lane> { self.lock().open.iter().find(|(_, c)| c.code == code).map(|(_, c)| c.lane) }
+
     pub fn waiting(&self, code: &str) -> bool {
-        self.lock().open.as_ref().is_some_and(|c| c.code == code)
+        self.lock().open.iter().any(|(_, c)| c.code == code)
     }
 
     pub fn phone_near(&self) -> bool {
@@ -132,15 +138,18 @@ impl Desk {
             b.seen = Some(Instant::now());
             let left = end.saturating_duration_since(Instant::now());
             if b.rev != since || left.is_zero() { break; }
-            let expire = b.open.as_ref().filter(|c| c.until != 0).map(|c| Duration::from_millis(c.until.saturating_sub(now_ms()) + 5)).unwrap_or(left);
+            let expire = b.open.iter().filter(|(_, c)| c.until != 0).map(|(_, c)| Duration::from_millis(c.until.saturating_sub(now_ms()) + 5)).min().unwrap_or(left);
             drop(self.cv.wait_timeout(b, left.min(expire)).unwrap_or_else(|e| e.into_inner()));
             b = self.lock();
         }
-        let card = |c: &Option<Card>| c.as_ref().map(|c| serde_json::json!({ "code": c.code, "body": c.body, "until": c.until }));
+        let card = |c: &Card| serde_json::json!({ "code": c.code, "body": c.body, "until": c.until });
+        let opens: Vec<serde_json::Value> = b.open.iter().map(|(_, c)| card(c)).collect();
         serde_json::json!({
             "rev": b.rev,
-            "open": card(&b.open),
-            "hand": card(&b.hand),
+            // 앱 1.7까지는 하나만 안다
+            "open": opens.first(),
+            "opens": opens,
+            "hand": b.hand.as_ref().map(card),
             "live": b.live,
             "recent": b.done.iter().map(|d| serde_json::json!({
                 "code": d.card.code, "what": d.card.what, "place": d.card.place, "end": d.end, "ok": d.ok, "at": d.at,
@@ -155,7 +164,7 @@ impl Desk {
         let mut known = false;
         loop {
             if let Some(d) = b.done.iter().find(|d| d.card.code == code) { return d.reply.clone(); }
-            known |= b.busy == code || b.live == code || b.hand.as_ref().is_some_and(|c| c.code == code) || b.open.as_ref().is_some_and(|c| c.code == code);
+            known |= b.busy.iter().any(|c| c == code) || b.live == code || b.hand.as_ref().is_some_and(|c| c.code == code) || b.open.iter().any(|(_, c)| c.code == code);
             let left = end.saturating_duration_since(Instant::now());
             let no = |t: &str| Response { ok: false, text: t.into(), bytes: 0 };
             if !known { return no("그 번호로 기다리는 동작이 없음"); }
@@ -172,7 +181,7 @@ mod tests {
     use std::sync::Arc;
 
     fn card(code: &str, ms: u64) -> Card {
-        Card { code: code.into(), what: "결제".into(), place: "시험".into(), body: "{}".into(), until: now_ms() + ms }
+        Card { lane: Lane::Pc, code: code.into(), what: "결제".into(), place: "시험".into(), body: "{}".into(), until: now_ms() + ms }
     }
 
     #[test]
@@ -220,5 +229,23 @@ mod tests {
         d.open(card("dddd", 60_000));
         assert!(d.take("cccc").is_none());
         assert!(d.wait("cccc", Duration::ZERO).text.contains("취소"));
+    }
+
+    #[test]
+    fn pc_and_phone_wait_side_by_side() {
+        let d = Desk::new();
+        d.open(card("aaaa", 60_000));
+        let (rev, first) = d.next(0);
+        d.open(Card { lane: Lane::Phone, ..card("bbbb", 60_000) });
+        assert_eq!((first.code.as_str(), d.next(rev).1.code.as_str()), ("aaaa", "bbbb"));
+        assert_eq!((d.lane("aaaa"), d.lane("bbbb"), d.lane("cccc")), (Some(Lane::Pc), Some(Lane::Phone), None));
+        let b = d.board(0, Duration::ZERO);
+        assert!(b["open"]["code"] == "aaaa" && b["opens"][1]["code"] == "bbbb");
+        let (a, b) = (d.take("aaaa").unwrap(), d.take("bbbb").unwrap());
+        d.done(a, "승인", true, "PC".into());
+        // 하나가 끝나도 하는 중인 다른 것은 그대로다
+        assert!(d.wait("bbbb", Duration::ZERO).text.contains("아직"));
+        d.done(b, "승인", true, "폰".into());
+        assert_eq!((d.wait("aaaa", Duration::ZERO).text, d.wait("bbbb", Duration::ZERO).text), ("PC".into(), "폰".into()));
     }
 }

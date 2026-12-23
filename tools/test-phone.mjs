@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Phone, poster } from './fake-phone.mjs';
 
 const bin = path.resolve(import.meta.dirname, '../engine/target/release');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-phone-'));
@@ -17,7 +18,7 @@ const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(ok ? 'OK  
 
 fs.mkdirSync(path.join(tmp, 'pc-relay'));
 fs.writeFileSync(path.join(tmp, 'pc-relay/config.json'), JSON.stringify({ port: PORT, host: HOST, login: LOGIN }));
-const phoneFile = path.join(tmp, 'phone.json');
+const phoneFile = path.join(tmp, 'phone.json'), droidFile = path.join(tmp, 'droid.json');
 fs.writeFileSync(path.join(tmp, 'policy.toml'), 'stop_on_mouse = false\n');
 
 const TITLE = 'pc-send-test';
@@ -51,10 +52,13 @@ const keys = () => { const k = crypto.generateKeyPairSync('ec', { namedCurve: 'P
 // PC 승인 창: 떠 있나 · 단추 누르기 (6 예 · 7 아니요)
 const box = (code, press = 0) => spawnSync('pwsh', ['-NoProfile', '-Command', `$t = Add-Type -PassThru -Name U -Namespace T -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);'
 $h = $t::FindWindow([NullString]::Value, 'PC 조작 승인 ${code}'); if ($h -ne 0 -and ${press}) { [void]$t::PostMessage($h, 0x111, ${press}, 0) }; [int]($h -ne 0)`], { encoding: 'utf8' }).stdout.trim() === '1';
+/** 보이는지까지. 앞에서 조작하는 동안에는 숨어 있다 */
+const visible = (code) => spawnSync('pwsh', ['-NoProfile', '-Command', `$t = Add-Type -PassThru -Name V -Namespace T -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+[int]$t::IsWindowVisible($t::FindWindow([NullString]::Value, 'PC 조작 승인 ${code}'))`], { encoding: 'utf8' }).stdout.trim() === '1';
 const sign = (k, body) => crypto.sign('sha256', Buffer.from('pc-approve\n' + body), k.privateKey).toString('hex');
 
 try {
-  up(path.join(bin, 'pc-engine.exe'), ['--pipe', PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', phoneFile]);
+  up(path.join(bin, 'pc-engine.exe'), ['--pipe', PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', phoneFile, '--droid-file', droidFile]);
   up(path.join(bin, 'pc-relay.exe'), []);
   up('pwsh', ['-NoProfile', '-Command', form]);
   let o = '';
@@ -146,6 +150,53 @@ try {
   const log = fs.readdirSync(path.join(tmp, 'log')).map((f) => fs.readFileSync(path.join(tmp, 'log', f), 'utf8')).join('');
   check('기록에 폰 이름이 남음', log.includes('폰: 시험 폰') && log.includes('서명이 맞지 않음'));
 
+  // PC와 폰의 승인이 함께 기다린다
+  const post = poster(PORT, HOST, LOGIN), droid = new Phone(post);
+  await droid.join();
+  fs.copyFileSync(path.join(tmp, 'pc-relay/droid.json'), droidFile); // --droid 가 하는 일
+  await droid.join();
+  const shop = { paid: 0, run(j) {
+    if (j.op === 'act') this.paid++;
+    return j.op === 'tree' ? { w: 1000, h: 2000, pkg: 'com.shop.test', app: '가게', nodes: [{ i: 1, c: 'TextView', t: '총 결제금액 9,900원', b: [0, 0, 900, 50], f: '' }, { i: 2, c: 'Button', t: '결제하기', b: [0, 100, 900, 200], f: 'c' }] } : { pkg: 'com.shop.test', app: '가게' };
+  } };
+  const loop = droid.loop(shop), // 가짜 폰이 이 프로그램 안에 있어 기다리는 동안 멈추면 안 된다
+    buy = async () => { const r = await pcLater('do', JSON.stringify([{ click: 'button "결제하기"', in: 'phone' }])); return r.out.match(/\[(\w{4})\]/)?.[1] || r.out; };
+  for (let i = 0; i < 30 && !(await pcLater('status')).out.includes('폰 조작 연결됨'); i++) await sleep(100);
+  const c11 = doit({ click: del, in: TITLE }).out.match(/\[(\w{4})\]/)[1], c12 = await buy();
+  await sleep(300);
+  const both = await board();
+  check('PC와 폰의 요청이 함께 보임', both.opens.map((x) => x.code).join() === [c11, c12].join() && both.open.code === c11, JSON.stringify(both.opens));
+  check('PC 승인 창도 둘 다 뜸', visible(c11) && visible(c12));
+  check('뒤의 것부터 승인해도 그것만 실행', (await s(sign(me, both.opens[1]?.body), c12)).j.ok && shop.paid === 1 && count() === 'count 3 영구 삭제', count());
+  const bodies = await s(sign(me, both.opens[1].body), c11);
+  check('폰 요청의 서명을 PC 요청에 거절', !bodies.j.ok && count() === 'count 3 영구 삭제');
+  check('앞의 것도 그대로 승인됨', (await s(sign(me, both.opens[0].body), c11)).j.ok && shop.paid === 1 && count() === 'count 4 영구 삭제', count());
+  // 진짜 마우스 · 키보드를 쓰는 동안 승인 창이 초점을 가져가면 치던 글이 단추를 누른다
+  const busy = pcLater('do', JSON.stringify([{ hover: del, in: TITLE }, { wait: 3500 }]));
+  await sleep(600);
+  const c13 = await buy(), hid = !visible(c13);
+  check('앞에서 조작하는 동안에는 승인 창이 안 뜸', hid && (await busy).code === 0, (await busy).out);
+  await sleep(500);
+  check('끝나면 뜸', visible(c13));
+  const busy2 = pcLater('do', JSON.stringify([{ hover: del, in: TITLE }, { wait: 2500 }]));
+  await sleep(900);
+  const hid2 = !visible(c13); await busy2; await sleep(200);
+  check('떠 있던 승인 창은 숨었다가 돌아옴', hid2 && visible(c13), String(hid2));
+  const w13 = pcLater('wait', c13);
+  check('돌아온 창에서 예를 누르면 실행', box(c13, 6) && (await w13).code === 0 && shop.paid === 2, String(shop.paid));
+  // 승인 창의 「예」는 y로도 눌린다
+  let safe = true, typed = 0;
+  for (let i = 0; i < 4; i++) {
+    const keys = pcLater('do', JSON.stringify(Array.from({ length: 25 }, () => ({ key: 'y', in: TITLE }))));
+    await sleep(i * 120);
+    const c = await buy(), k = await keys;
+    await sleep(400);
+    typed += k.code === 0;
+    safe &&= (await board()).opens.some((x) => x.code === c) && shop.paid === 2;
+  }
+  check('y를 치는 중에 승인 창이 떠도 눌리지 않음', safe && typed === 4, `${safe} ${typed} ${shop.paid}`);
+  droid.stop(); await loop;
+
   // 창을 띄워 두는 시간이 지나면 창만 닫힌다 (엔진을 2초짜리 설정으로 다시 켠다)
   const engine = kids[0], gone = new Promise((r) => engine.on('exit', r)); engine.kill(); await gone;
   fs.writeFileSync(path.join(tmp, 'policy.toml'), 'stop_on_mouse = false\nask_seconds = 2\n');
@@ -156,7 +207,7 @@ try {
   await sleep(2300);
   const b10 = await board();
   check('시간이 지나면 창만 닫히고 요청은 남음', up1 && !box(c10) && b10.open?.code === c10, `${up1} ${JSON.stringify(b10.open)}`);
-  check('그 뒤에도 폰으로 승인됨', (await s(sign(me, b10.open.body), c10)).j.ok && count() === 'count 4 영구 삭제', count());
+  check('그 뒤에도 폰으로 승인됨', (await s(sign(me, b10.open.body), c10)).j.ok && count() === 'count 5 영구 삭제', count());
 } finally {
   for (const k of kids) k.kill();
   await sleep(300);

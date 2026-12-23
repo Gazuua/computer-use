@@ -3,6 +3,7 @@ pub mod desk;
 pub mod droid;
 pub mod hand;
 pub mod input;
+pub mod lane;
 pub mod notice;
 pub mod phone;
 pub mod pick;
