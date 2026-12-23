@@ -90,7 +90,8 @@ class Phone {
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 const world = {
   at: 'home', log: [], text: { 10: '' }, focus: 0, paid: 0, locked: false, price: '총 결제금액 12,000원', rows: ['우유 1L', '식빵'], next: 100,
-  row(n, name, price) { return [{ i: n, p: 1, c: 'LinearLayout', b: [0, 300 + n * 10, 1000, 380 + n * 10], f: 'ci' }, { i: n + 1, p: -1, c: 'TextView', t: name, b: [0, 300 + n * 10, 900, 330 + n * 10], f: '' }, { i: n + 2, p: -1, c: 'TextView', t: price, b: [0, 340 + n * 10, 900, 370 + n * 10], f: '' }]; },
+  roll: 3, plain: false,
+  row(n, name, price) { return [{ i: n, p: 1, c: 'LinearLayout', b: [0, 300 + n * 10, 1000, 380 + n * 10], f: this.plain ? 'c' : 'ci' }, { i: n + 1, p: -1, c: 'TextView', t: name, b: [0, 300 + n * 10, 900, 330 + n * 10], f: '' }, { i: n + 2, p: -1, c: 'TextView', t: price, b: [0, 340 + n * 10, 900, 370 + n * 10], f: '' }]; },
   nodes() {
     const edit = (i, h, y, f = '') => ({ i, p: 0, c: 'EditText', h, t: f.includes('P') ? undefined : this.text[i] || undefined, b: [0, y, 1000, y + 80], f: 'cE' + f + (this.focus === i ? 'f' : '') });
     const btn = (i, t, y, f = '') => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' + f });
@@ -112,13 +113,13 @@ const world = {
     const pkg = this.at === 'home' ? 'com.home.test' : this.at === 'approve' ? 'io.github.gazuua.pcapprove' : 'com.shop.test';
     if (j.op === 'state') return { pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', locked: this.locked };
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
-    if (j.op === 'tree') return this.at === 'approve' ? { w: 1000, h: 2000, pkg, hidden: true } : { w: 1000, h: 2000, pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', title: '', roll: 3, nodes: this.nodes() };
+    if (j.op === 'tree') return this.at === 'approve' ? { w: 1000, h: 2000, pkg, hidden: true } : { w: 1000, h: 2000, pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', title: '', roll: this.at === 'home' ? 1 : this.roll, nodes: this.nodes() };
     if (j.op === 'act') return this.press(j.node);
     if (j.op === 'touch') { this.touched = j; const [x, y] = j.path[0], hit = this.nodes().filter((n) => n.f.includes('c') && n.i !== 1 && x >= n.b[0] && x < n.b[2] && y >= n.b[1] && y < n.b[3])[0]; if (hit && j.path.length === 1) this.press(hit.i); return null; }
     if (j.op === 'write') { this.focus = j.node; this.text[j.node] = (j.add ? this.text[j.node] || '' : '') + j.text; return this.text[j.node]; }
     if (j.op === 'type') { this.text[this.focus] = (this.text[this.focus] || '') + j.text; return null; }
     if (j.op === 'key') { this.key = j.key; if (j.key === 'home') this.at = 'home'; if (j.key === 'enter') this.rows = [`${this.text[10]} 가`, `${this.text[10]} 나`]; return null; }
-    if (j.op === 'scroll') { this.scrolled = j; return Math.min(j.pages, 2); }
+    if (j.op === 'scroll') { if (j.node !== null && j.node !== this.roll) throw new Error('그 요소가 화면에서 사라짐. look을 다시 하세요'); this.scrolled = j; return Math.min(j.pages, 2); }
     if (j.op === 'open') { if (!['가게', 'com.shop.test'].includes(j.what)) throw new Error('그런 앱이 없음: ' + j.what); this.at = this.back || 'shop'; this.back = null; return { pkg: 'com.shop.test', app: '가게' }; }
     if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5, black: false }, blob: JPG };
     return null;
@@ -172,6 +173,22 @@ try {
   check('카드 칸에 든 글은 안 보임', !(await pc('look', 'phone')).out.includes('9999'));
   o = (await go({ scroll: 'phone', amount: 9 })).out;
   check('밀기', world.scrolled.node === 3 && world.scrolled.pages === 3 && world.scrolled.down && o.includes('2화면. 끝까지 옴'), o);
+  world.at = 'home'; await pc('look', 'phone');
+  o = (await go({ open: '가게', in: 'phone' }, { scroll: 'phone' })).out;
+  check('앱을 바꾼 바로 뒤에도 그 앱의 목록을 밀기', o.includes('2 scroll: 1화면') && world.scrolled.node === 3, o);
+  world.plain = true;
+  o = (await go({ right: 'item "두유 나, *"' })).out;
+  check('줄이 단추로 읽혀도 같은 것으로 찾음', o.includes('길게'), o);
+  world.plain = false;
+  // 사용자가 폰을 직접 쓴다
+  world.at = 'home';
+  const texts = JSON.stringify(world.text), n0 = world.log.filter((l) => l.startsWith('press')).length;
+  o = (await go({ type: '엉뚱한 곳', in: 'phone' })).out;
+  check('보고 난 뒤 앱이 바뀌었으면 치지 않음', o.includes('다른 앱으로 바뀜') && o.includes('phone "홈"') && JSON.stringify(world.text) === texts, o);
+  await go({ open: '가게', in: 'phone' }); world.at = 'home';
+  o = (await go({ click: 'button "가게"', in: 'phone' })).out;
+  check('이름이 맞는 것이 있어도 누르지 않음', o.includes('다른 앱으로 바뀜') && world.log.filter((l) => l.startsWith('press')).length === n0, o);
+  await go({ open: '가게', in: 'phone' });
   const item = ref((await pc('look', 'phone')).out, '두유 가');
   world.rows = ['다른 물건', '식빵'];
   const count = world.log.filter((l) => l.startsWith('press')).length;

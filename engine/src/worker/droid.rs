@@ -44,6 +44,8 @@ pub(super) struct Mob {
     seen: Vec<(u32, Item)>,
     now: Screen,
     scale: f64,
+    /// 이번에 보낸 단계들을 시작할 때 화면이 보여 준 그대로인지 봤다
+    sure: bool,
 }
 
 /// 단계가 가리키는 것
@@ -89,10 +91,14 @@ fn elements(v: &Value) -> Vec<Item> {
     let mut owner = vec![None; nodes.len()];
     for i in 0..nodes.len() {
         if let Some(m) = mark[i] { on[m] = Some(is(&nodes[i], 'K')); }
-        if live[i] { if let Some(o) = above(i, &|p| live[p]) && !label(i).is_empty() { busy[o] = true; } continue; }
+        if live[i] { continue; }
         owner[i] = above(i, &|p| live[p]);
         let l = label(i);
         if let Some(o) = owner[i] && !l.is_empty() && !inner[o].contains(&l) { inner[o].push(l); }
+    }
+
+    for i in 0..nodes.len() {
+        if live[i] && !(label(i).is_empty() && inner[i].is_empty()) && let Some(o) = above(i, &|p| live[p]) { busy[o] = true; }
     }
 
     let mut out = vec![];
@@ -144,6 +150,19 @@ fn elements(v: &Value) -> Vec<Item> {
 
 fn seen(els: &[(u32, Item)]) -> Vec<Seen<'_>> {
     els.iter().map(|(_, e)| Seen { kind: e.kind, name: &e.name, value: &e.value, line: &e.line }).collect()
+}
+
+/// 같은 줄도 화면이 뜨는 때에 따라 단추로도 항목으로도 읽힌다. 둘은 같은 것으로 친다.
+fn plain(kind: &str) -> &str { if kind == "item" { "button" } else { kind } }
+
+fn one(p: &Pick, els: &[(u32, Item)]) -> Result<usize, String> {
+    let all = seen(els);
+    p.one(&all).or_else(|e| p.swapped().filter(|_| !p.any(&all)).and_then(|q| q.one(&all).ok()).ok_or(e))
+}
+
+fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
+    let all = seen(els);
+    p.any(&all) || p.swapped().is_some_and(|q| q.any(&all))
 }
 
 impl Worker {
@@ -208,7 +227,7 @@ impl Worker {
     /// 폰을 가리키는 말이면 그 화면. 아니면 None.
     pub(super) fn droid_look(&mut self, spec: &str, find: Option<&str>) -> Option<R<String>> {
         if !is_phone(spec) { self.mob.cur = false; return None; }
-        Some(self.droid_read(false).map(|els| { self.droid_keep(&els); self.droid_page(&els, find, LOOK_LINES) }))
+        Some(self.droid_read(false).map(|els| { self.droid_keep(&els); self.mob.sure = false; self.droid_page(&els, find, LOOK_LINES) }))
     }
 
     pub(super) fn droid_shot(&mut self, spec: &str, max: u32) -> Option<R<(String, Vec<u8>)>> {
@@ -225,6 +244,7 @@ impl Worker {
         let old: HashMap<u32, String> = self.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
         let els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
         self.droid_keep(&els);
+        self.mob.sure = false;
         let kept = els.iter().filter(|(n, _)| old.contains_key(n)).count();
         if old.is_empty() || app != self.mob.now.pkg || title != self.mob.now.title && kept * 2 < els.len() || kept * 4 < els.len() {
             return vec![self.droid_page(&els, None, MOVED_LINES)];
@@ -252,6 +272,17 @@ impl Worker {
         Ok(())
     }
 
+    /// 폰은 사용자도 쓴다. 보여 준 뒤에 다른 앱으로 넘어갔으면 누르거나 치지 않는다.
+    fn droid_same(&mut self) -> R<()> {
+        if self.mob.sure || self.granted.is_some() { return Ok(()); }
+        if !self.mob.now.pkg.is_empty() {
+            let v = self.droid("state", json!({}))?;
+            if v["pkg"] != self.mob.now.pkg.as_str() && v["locked"] != true { return Err(format!("보고 난 뒤 폰이 다른 앱으로 바뀜: \"{}\" → \"{}\". 사용자가 쓰는 중일 수 있음. 이어서 하려면 open부터", self.mob.now.app, v["app"].as_str().unwrap_or(""))); }
+        }
+        self.mob.sure = true;
+        Ok(())
+    }
+
     /// 누르기 직전에 다시 읽어 아직 그것인지 본다. 목록은 같은 칸을 다른 내용으로 돌려쓴다.
     fn droid_fresh(&mut self, e: &Item) -> R<Item> {
         self.droid_return()?;
@@ -259,8 +290,8 @@ impl Worker {
         loop {
             // 앱을 막 바꾸는 중에는 읽지 못할 수 있다
             let els = match self.droid_read(false) { Ok(v) => v, Err(x) if t.elapsed() > Duration::from_secs(2) => return Err(x), Err(_) => { sleep(200); continue } };
-            if let Some((_, now)) = els.iter().find(|(_, x)| x.node == e.node && x.kind == e.kind && x.name == e.name) { return Ok(now.clone()); }
-            let same: Vec<&Item> = els.iter().map(|(_, x)| x).filter(|x| x.line == e.line).collect();
+            if let Some((_, now)) = els.iter().find(|(_, x)| x.node == e.node && plain(x.kind) == plain(e.kind) && x.name == e.name) { return Ok(now.clone()); }
+            let same: Vec<&Item> = els.iter().map(|(_, x)| x).filter(|x| plain(x.kind) == plain(e.kind) && x.line.strip_prefix(x.kind) == e.line.strip_prefix(e.kind)).collect();
             if let [one] = same[..] { return Ok(one.clone()); }
             if t.elapsed() > Duration::from_secs(1) { return Err(LOST.into()); }
             sleep(150);
@@ -274,7 +305,7 @@ impl Worker {
             halted()?;
             let why = match self.droid_read(false) {
                 Err(e) => e,
-                Ok(els) => match p.one(&seen(&els)) {
+                Ok(els) => match one(p, &els) {
                     Err(e) => { was = None; e }
                     Ok(i) => {
                         let e = els[i].1.clone();
@@ -310,7 +341,7 @@ impl Worker {
     pub(super) fn droid_there(&mut self, p: &Pick, within: Option<&str>) -> Option<R<bool>> {
         if p.is_phone() { return Some(self.droid_read(false).map(|_| p.any(&[Seen { kind: "phone", name: &self.mob.now.app, value: &self.mob.now.pkg, line: "" }]))); }
         if !p.is_element() || !within.map_or(self.mob.cur, is_phone) { return None; }
-        Some(self.droid_read(false).map(|els| p.any(&seen(&els))))
+        Some(self.droid_read(false).map(|els| any(p, &els)))
     }
 
     pub(super) fn droid_line_of(&mut self, n: u32) -> Option<String> {
@@ -330,6 +361,11 @@ impl Worker {
         // 어디인지 적지 않은 open은 늘 PC다
         let here = match spec { Some(w) => is_phone(w), None => self.mob.cur && s.open.is_none() };
         if spec.is_some() && !here { self.mob.cur = false; return None; }
+        let mine = |t: &Target| matches!(t, Target::Ref(r) if r.strip_prefix('e').and_then(|n| n.parse().ok()).is_some_and(|n: u32| self.mob.els.contains_key(&n)));
+        let used = [&s.click, &s.double, &s.right, &s.drag, &s.scroll].into_iter().flatten().any(mine) || [&s.set, &s.into].into_iter().flatten().any(|r| mine(&Target::Ref(r.clone())));
+        // 어느 화면에서나 같은 것은 그냥 한다
+        let same = s.open.is_some() || s.focus.is_some() || s.wait_for.is_some() || s.key.as_deref().is_some_and(|k| matches!(k.to_lowercase().as_str(), "home" | "홈" | "recents" | "최근" | "notifications" | "알림"));
+        if (here || used) && !same && let Err(e) = self.droid_same() { return Some(Err(e)); }
         let on = match [&s.click, &s.double, &s.right, &s.hover, &s.drag, &s.scroll].into_iter().flatten().next() {
             Some(Target::At([x, y])) if here => { let k = if self.mob.scale > 0.0 { self.mob.scale } else { return Some(Err("좌표를 쓰기 전에 shot을 먼저 하세요".into())) }; Some(On::At((*x as f64 / k) as i32, (*y as f64 / k) as i32)) }
             Some(Target::At(_)) => None,
@@ -410,8 +446,15 @@ impl Worker {
             // PC의 세 칸이 폰의 한 화면쯤이다
             let n = s.amount.unwrap_or(3).clamp(-60, 60);
             let pages = n.unsigned_abs().div_ceil(3).max(1);
-            let id = match &on { On::El(e) => e.roll, _ => { if self.mob.now.roll.is_none() { self.droid_read(false)?; } self.mob.now.roll } };
-            let v = self.droid("scroll", json!({ "node": id, "down": n >= 0, "pages": pages, "finger": s.mouse || id.is_none() }))?;
+            let go = |w: &Self, id: Option<u64>| w.droid("scroll", json!({ "node": id, "down": n >= 0, "pages": pages, "finger": s.mouse || id.is_none() }));
+            let v = match &on {
+                On::El(e) => go(self, e.roll)?,
+                _ => {
+                    // 막 연 앱은 가라앉은 다음에. 그래도 그사이 목록이 새로 만들어졌으면 한 번 더
+                    self.droid_read(self.mob.seen.is_empty())?;
+                    match go(self, self.mob.now.roll) { Err(e) if e.contains("사라짐") => { self.droid_read(true)?; go(self, self.mob.now.roll)? } r => r? }
+                }
+            };
             let went = v.as_u64().unwrap_or(0);
             return Ok(if went < pages as u64 { format!("{went}화면. 끝까지 옴") } else { format!("{went}화면") });
         }
@@ -449,7 +492,7 @@ impl Worker {
         }
         if let Some(what) = &s.open {
             let v = self.droid("open", json!({ "what": what }))?;
-            (self.mob.now.pkg, self.mob.seen) = (String::new(), vec![]);
+            (self.mob.now, self.mob.seen) = (Screen::default(), vec![]);
             return Ok(format!("phone \"{}\" {}", v["app"].as_str().unwrap_or(""), v["pkg"].as_str().unwrap_or("")));
         }
         if s.focus.is_some() { return self.droid("wake", json!({})).map(|_| "폰 화면을 켬".into()); }
@@ -460,7 +503,7 @@ impl Worker {
             let pick = replay::element(q);
             loop {
                 halted()?;
-                if self.droid_read(false).is_ok_and(|els| match &pick { Some(p) => p.any(&seen(&els)), None => els.iter().any(|(_, e)| e.line.to_lowercase().contains(&low)) }) {
+                if self.droid_read(false).is_ok_and(|els| match &pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| e.line.to_lowercase().contains(&low)) }) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
                 }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
@@ -524,6 +567,28 @@ mod tests {
         for t in ["검색", "opinion", "shopping", "메모"] { assert!(!is_secret(t), "{t}"); }
         let pad = |title: &str| -> Vec<(u32, Item)> { (0..10).map(|n| n.to_string()).chain([title.to_string()]).map(|name| (0, Item { name, ..Item::default() })).collect() };
         assert!(is_pin_pad(&pad("간편 비밀번호를 입력하세요")) && !is_pin_pad(&pad("보낼 금액")));
+    }
+
+    #[test]
+    fn a_row_is_a_button_or_an_item() {
+        let el = |kind: &'static str, name: &str| (0, Item { kind, name: name.into(), line: format!("{kind} \"{name}\""), ..Item::default() });
+        let p = |s: &str| Pick::parse(s).unwrap();
+        let els = [el("item", "연결"), el("button", "검색"), el("text", "검색")];
+        assert_eq!((one(&p("button \"연결\""), &els), one(&p("item \"검색\""), &els), one(&p("text \"검색\""), &els)), (Ok(0), Ok(1), Ok(2)));
+        assert!(any(&p("button \"연결\""), &els) && !any(&p("edit \"연결\""), &els));
+        // 말한 종류가 있으면 그것만 본다
+        assert_eq!(one(&p("button \"검색\""), &[el("item", "검색"), el("button", "검색")]), Ok(1));
+        assert!(one(&p("item \"검색\""), &[el("button", "검색"), el("button", "검색")]).is_err());
+    }
+
+    #[test]
+    fn a_shell_of_buttons_is_left_out() {
+        let v = json!([
+            { "i": 1, "c": "FrameLayout", "b": [0, 0, 1000, 200], "f": "ci" },
+            { "i": 2, "p": 0, "c": "LinearLayout", "b": [0, 0, 500, 200], "f": "c" },
+            { "i": 3, "p": 1, "c": "TextView", "t": "내 계정", "b": [0, 0, 500, 100], "f": "" },
+        ]);
+        assert_eq!(lines(v), ["button \"내 계정\""]);
     }
 
     #[test]
