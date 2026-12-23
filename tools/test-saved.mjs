@@ -102,7 +102,7 @@ try {
   r = await m.tool('run', { name: '담기', args: ['a'] });
   check('숨긴 것도 쓰면 다시 보임', !r.isError && (await pc('look', '시험 가게')).out.endsWith('저장한 명령: 담기 <상품> · 찜'), r);
   r = await m.tool('run', { name: '찜' });
-  check('MCP로 돌리기', !r.isError && r.content[0].text.startsWith('찜: 됨'), r);
+  check('MCP로 돌리고 어느 탭인지 받기', !r.isError && /^찜: 됨 \([\d.]+초\)\nt\d+ chrome "시험 가게" 127/.test(r.content[0].text), r);
   r = await m.tool('save', { name: '찜' });
   check('저장한 내용 보기', !r.isError && JSON.parse(r.content[0].text).steps.length === 2, r);
   r = await m.tool('save', { name: '찜', steps: [{ click: 'button "없는 것"', wait: 500 }] });

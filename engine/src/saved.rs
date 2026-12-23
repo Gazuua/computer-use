@@ -58,6 +58,11 @@ pub fn place_in(line: &str) -> Option<String> {
     (!host.is_empty()).then(|| site(host))
 }
 
+/// `do`의 답에서 마지막에 있던 탭의 줄. 여는 단계의 답(`1 open: t2 chrome …`)에도 있다. 그 뒤에 탭을 닫았으면 None.
+pub fn last_tab(text: &str) -> Option<&str> {
+    text.lines().rev().take_while(|l| !l.ends_with("탭 닫음")).map(|l| l.split_once(" open: ").map_or(l, |(_, r)| r)).find(|l| l.starts_with('t') && place_in(l).is_some())
+}
+
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 
 /// 명령마다 마지막으로 쓴 때(초).
@@ -233,6 +238,10 @@ mod tests {
         for (l, p) in [("w1 KakaoTalkUI \"카카오톡\" [앞]", Some("kakaotalkui")), ("t4 chrome \"말 \"따옴표\" 글\" www.shop.test [앞]", Some("shop.test")), ("t2 chrome \"a\" 127.0.0.1:80", Some("127.0.0.1:80")), ("e3 button \"a\"", None), ("1 click: \"a\" 누름", None), ("", None)] {
             assert_eq!(place_in(l).as_deref(), p, "{l}");
         }
+        assert_eq!(last_tab("1 open: t2 chrome \"a\" b.test\n2 click: \"c\" 누름\n+ e1 text \"d\"\n(1ms)"), Some("t2 chrome \"a\" b.test"));
+        assert_eq!(last_tab("1 open: t2 chrome \"a\" b.test\n2 click: \"c\" 누름\n새 탭 t3\nt3 chrome \"d\" b.test\ne1 text \"d\""), Some("t3 chrome \"d\" b.test"));
+        assert_eq!(last_tab("1 open: t2 chrome \"a\" b.test\n2 close: 탭 닫음\n(1ms)"), None);
+        assert_eq!(last_tab("1 open: w2 notepad \"a\" (10ms)"), None);
         assert!(is_old(1) && !is_old(now()) && !is_old(now() - 59 * 24 * 3600));
     }
 

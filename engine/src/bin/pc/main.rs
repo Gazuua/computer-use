@@ -61,7 +61,11 @@ fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
     let file = cmds::saved_file(name)?;
     let t = std::time::Instant::now();
     Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps })).and_then(|(r, _)| {
-        if r.ok { pc_engine::saved::mark_used(name); Ok(format!("{name}: 됨 ({:.1}초)", t.elapsed().as_secs_f64())) } else { Err(r.text) }
+        if !r.ok { return Err(r.text); }
+        pc_engine::saved::mark_used(name);
+        // 결과를 이어서 읽을 수 있게 어느 탭에서 끝났는지
+        let end = pc_engine::saved::last_tab(&r.text).map(|l| format!("\n{l}")).unwrap_or_default();
+        Ok(format!("{name}: 됨 ({:.1}초){end}", t.elapsed().as_secs_f64()))
     }))
 }
 
