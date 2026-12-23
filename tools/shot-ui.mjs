@@ -16,11 +16,12 @@ const shots = {
   ask: { ...base, open: send, recent }, buy: { ...base, open: buy, recent, dark: true }, empty: { ...base, recent },
   first: { ...base, phone: '', notify: false }, down: { ...base, link: 'pc', recent: recent.slice(0, 2) },
   set: { ...base, tab: 'set' }, set2: { ...base, tab: 'set', phone: '', notify: false, battery: false, link: 'ts', app: 2, dark: true },
+  get: { ...base, tab: 'set', app: 2, get: 45 },
 };
 for (const [name, s] of Object.entries(shots)) {
   const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8').replace('<head>', `<head><base href="${pathToFileURL(web)}/">`)
     .replace('<script src="app.js">', `<script>window.pcApp={state:()=>${JSON.stringify(JSON.stringify(s))}}</script><script src="app.js">`)
-    .replace('</body>', s.tab ? '<script>document.querySelectorAll(".ph-tabs button")[1].click()</script></body>' : '</body>');
+    .replace('</body>', s.tab ? '<script>[...document.querySelectorAll(".ph-tabs button")].pop().click()</script></body>' : '</body>');
   const f = path.join(out, name + '.html');
   fs.writeFileSync(f, html);
   // 창 폭의 하한(500)에 걸리지 않게 384 폭의 틀 안에 띄운다

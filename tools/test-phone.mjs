@@ -65,6 +65,14 @@ try {
 
   // 접속 검사
   const deny = async (name, extra, want) => { const r = await ask('GET', '/api/poll?since=0&wait=0', null, extra); check(name, r.status === want, r.status); };
+  // 앱이 새 버전을 직접 받는다. 크기를 알아야 받은 만큼이 보인다
+  const apk = crypto.randomBytes(300_000);
+  fs.mkdirSync(path.join(tmp, 'pc-relay/app'));
+  fs.writeFileSync(path.join(tmp, 'pc-relay/app/pc-approve.apk'), apk);
+  fs.writeFileSync(path.join(tmp, 'pc-relay/app/app.json'), '{"version":"1.7","code":7}');
+  const file = await new Promise((done) => http.get({ host: '127.0.0.1', port: PORT, path: '/app', headers: { Host: HOST, 'Tailscale-User-Login': LOGIN } }, (r) => { const b = []; r.on('data', (d) => b.push(d)); r.on('end', () => done({ size: r.headers['content-length'], same: Buffer.concat(b).equals(apk) })); }));
+  check('앱 파일을 크기와 함께 줌', file.size === '300000' && file.same, JSON.stringify(file));
+  check('새 버전 번호를 알려 줌', (await board()).app === 7);
   await deny('다른 로그인 거절', { 'Tailscale-User-Login': 'other@test.invalid' }, 403);
   await deny('로그인 없음 거절', { 'Tailscale-User-Login': null }, 403);
   await deny('다른 주소 이름 거절', { Host: 'evil.invalid' }, 421);

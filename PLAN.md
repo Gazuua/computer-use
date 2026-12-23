@@ -201,6 +201,7 @@ pc shot 메모장 a.png           창 찍기
 - 대화 승인(`pc approve`)도 그대로 된다. 이쪽은 엔진이 확인할 수 없다.
 - 등록: 앱에 뜬 여덟 자리로 `pc-engine.exe --phone 번호`. 폰은 하나만 등록한다. 해제는 `--phone off`.
 - 만들기: `node tools/apk.mjs`. 서명 열쇠는 `%LOCALAPPDATA%\pc-relay\app`에 있고 잃으면 덮어 깔 수 없다.
+- 새 버전: 앱이 중계에서 직접 받아 안드로이드 설치기에 넘긴다 (설정 → 버전 → 「받기」). 브라우저는 처음 설치할 때만 쓴다. 삼성 자동 차단기가 켜져 있으면 막힌다
 - 시험: `node tools/test-phone.mjs` (설치된 엔진은 건드리지 않음), 화면은 `node tools/shot-ui.mjs 폴더`.
 - 디자인은 [claude-session-manager](https://github.com/Gazuua/claude-session-manager)의 폰 화면을 따른다 (`tokens.css`, `tone.css`, Pretendard 복사).
 - 확인한 것 (2026-12-23): 폰 등록, 시험 창의 「결제하기」를 폰에서 승인해 5초 만에 실행

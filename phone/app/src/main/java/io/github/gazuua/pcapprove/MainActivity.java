@@ -57,6 +57,12 @@ public class MainActivity extends Activity {
         if (a != null) a.runOnUiThread(a::redraw);
     }
 
+    /** 화면에 짧은 글 (어느 스레드에서든) */
+    static void say(String text) {
+        final MainActivity a = now.get();
+        if (a != null) a.runOnUiThread(() -> a.toast(text));
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle saved) {
@@ -158,6 +164,8 @@ public class MainActivity extends Activity {
     private void redraw() {
         if (isDestroyed()) return;
         js("window.pcChanged&&pcChanged()");
+        Intent install = front ? Updater.confirm() : null;
+        if (install != null) go(install);
         if (front && !want.isEmpty() && Board.open(want) != null) {
             String code = want;
             want = "";
@@ -417,7 +425,7 @@ public class MainActivity extends Activity {
                         .put("hand", hand == null ? JSONObject.NULL : hand).put("live", b.optString("live"))
                         .put("recent", b.optJSONArray("recent")).put("phone", Board.phone()).put("app", b.optInt("app"))
                         .put("key", key).put("notify", notifyOk()).put("battery", batteryOk())
-                        .put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE)
+                        .put("version", BuildConfig.VERSION_NAME).put("code", BuildConfig.VERSION_CODE).put("get", Updater.pct)
                         .put("dark", night()).put("scale", getResources().getConfiguration().fontScale).toString();
             } catch (Exception e) {
                 return "{}";
@@ -502,10 +510,10 @@ public class MainActivity extends Activity {
             LinkService.fresh(MainActivity.this);
         }
 
-        /** 새 버전은 브라우저가 받는다 */
         @JavascriptInterface
         public void update() {
-            runOnUiThread(() -> go(new Intent(Intent.ACTION_VIEW, Uri.parse(Net.SERVER + "/app"))));
+            Updater.start(MainActivity.this);
+            changed();
         }
     }
 }

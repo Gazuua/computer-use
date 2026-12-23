@@ -117,7 +117,8 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
         (Method::Get, "/" | "/app") => match std::fs::File::open(pc_engine::relay_dir().join("app/pc-approve.apk")) {
             Ok(f) => {
                 let h = |k: &str, v: &str| Header::from_bytes(k, v).unwrap();
-                let _ = r.respond(Response::from_file(f).with_header(h("Content-Type", "application/vnd.android.package-archive"))
+                // 나눠 보내면 크기가 빠져 앱이 얼마나 받았는지 모른다
+                let _ = r.respond(Response::from_file(f).with_chunked_threshold(usize::MAX).with_header(h("Content-Type", "application/vnd.android.package-archive"))
                     .with_header(h("Content-Disposition", "attachment; filename=\"pc-approve.apk\"")));
             }
             Err(_) => { let _ = r.respond(Response::empty(404)); }

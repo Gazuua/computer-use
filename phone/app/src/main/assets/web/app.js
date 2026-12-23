@@ -107,6 +107,8 @@ function screenPage(s) {
 }
 
 function setPage(s) {
+  const get = btn('btn num', () => pcApp.update(), s.get >= 0 ? `받는 중 ${s.get}%` : '받기');
+  get.disabled = s.get >= 0;
   const row = (ic, name, val, end, cls = '') => $('div', 'set', icon(ic), $('span', 'n', name), $('span', 'v num ' + cls, val), end);
   const mine = s.key?.digits && s.key.digits === s.phone;
   return [$('section', '',
@@ -114,7 +116,7 @@ function setPage(s) {
     row('finger', '이 폰', s.key?.err ? '화면 잠금 없음' : mine ? '등록됨' : s.key?.digits ? pair(s.key.digits) : '', null, mine || s.key?.err ? '' : 'code'),
     row('bell', '알림', s.notify ? '켜짐' : '꺼짐', !s.notify && btn('btn', () => pcApp.permit(), '켜기')),
     row('power', '배터리 제한', s.battery ? '없음' : '있음', !s.battery && btn('btn', () => pcApp.battery(), '풀기')),
-    row('info', '버전', s.version || '', s.app > s.code && btn('btn', () => pcApp.update(), '받기')))];
+    row('info', '버전', s.version || '', s.app > s.code && get))];
 }
 
 function draw() {
