@@ -286,6 +286,11 @@ pub fn popups(target: Hwnd) -> Vec<Hwnd> {
     out
 }
 
+/// 닫으라고 한다. 저장을 묻는 앱도 있어 실제로 닫혔는지는 따로 본다.
+pub fn close(w: Hwnd) -> Result<(), String> {
+    unsafe { PostMessageW(Some(h(w)), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|e| e.message())
+}
+
 /// `w`가 딸려 있는 창들. 앱이 부른 안내 창이나 인증 창은 부른 창에 딸려 뜬다.
 pub fn owners(w: Hwnd) -> Vec<Hwnd> {
     let mut out = vec![];

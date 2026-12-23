@@ -1,5 +1,7 @@
-//! 추가 기능. `commands/`의 파이썬 파일 하나가 명령 하나다.
+//! 추가 기능. `commands/`의 파일 하나가 명령 하나다.
+//! `.json`은 저장한 순서를 엔진에 그대로 시키는 것이고(pc_engine::saved), `.py`는
 //! 엔진 밖에서 따로 돌리고, 부른 쪽이 관리자면 그 권한을 떼고 켠다.
+use pc_engine::saved::{self, Saved};
 use std::path::PathBuf;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0};
 use windows::Win32::Security::AppLocker::{SAFER_COMPUTE_TOKEN_FROM_LEVEL_FLAGS, SAFER_LEVEL_OPEN, SAFER_LEVELID_NORMALUSER, SAFER_SCOPEID_USER, SaferCloseLevel, SaferComputeTokenFromLevel, SaferCreateLevel};
@@ -15,14 +17,24 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("PC_COMMANDS").map(PathBuf::from).or_else(noted).filter(|d| d.is_dir())
 }
 
+/// 저장한 명령의 파일. 이 PC에 저장한 것이 먼저다.
+pub fn saved_file(name: &str) -> Option<PathBuf> {
+    [Some(saved::dir()), dir()].into_iter().flatten().map(|d| d.join(format!("{name}.json"))).find(|p| p.is_file())
+}
+
 /// (이름, 첫 줄 설명). `_`로 시작하는 파일은 함께 쓰는 도우미라 뺀다.
 pub fn list() -> Vec<(String, String)> {
-    let mut v: Vec<_> = dir().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten()
-        .map(|f| f.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "py"))
-        .filter_map(|p| Some((p.file_stem()?.to_str()?.to_string(), about(&std::fs::read_to_string(&p).unwrap_or_default()))))
-        .filter(|(n, _)| !n.starts_with(['_', '.']))
-        .collect();
+    let mut v: Vec<(String, String)> = vec![];
+    for p in [Some(saved::dir()), dir()].into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()) {
+        let (Some(name), Some(kind)) = (p.file_stem().and_then(|n| n.to_str()), p.extension().and_then(|x| x.to_str())) else { continue };
+        if name.starts_with(['_', '.']) || v.iter().any(|(n, _)| n == name) { continue; }
+        let text = match kind {
+            "py" => about(&std::fs::read_to_string(&p).unwrap_or_default()),
+            "json" => Saved::load(&p).map(|s| if s.about.is_empty() { s.usage(name) } else { format!("{}: {}", s.about, s.usage(name)) }).unwrap_or_else(|e| e),
+            _ => continue,
+        };
+        v.push((name.to_string(), text));
+    }
     v.sort();
     v
 }
@@ -35,8 +47,8 @@ fn about(src: &str) -> String {
 
 /// 그런 명령이 없으면 None, 있으면 돌리고 끝난 코드를 준다.
 pub fn run(name: &str, args: &[String]) -> Option<Result<u32, String>> {
-    list().iter().find(|(n, _)| n == name)?;
     let file = dir()?.join(format!("{name}.py"));
+    if name.starts_with(['_', '.']) || !file.is_file() { return None; }
     // SAFETY: 아직 다른 스레드가 없다
     unsafe {
         std::env::set_var("PYTHONUTF8", "1");

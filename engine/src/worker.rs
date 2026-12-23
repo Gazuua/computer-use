@@ -1,6 +1,7 @@
 //! 요청을 순서대로 처리한다. 한 번에 하나만 돈다.
 mod behind;
 mod hand;
+mod replay;
 mod web;
 
 use crate::chrome::Link;
@@ -8,11 +9,12 @@ use crate::desk::{Card, Desk, now_ms};
 use crate::hand::Hand;
 use crate::input;
 use crate::phone::{Phone, random_hex};
+use crate::pick::Pick;
 use crate::policy::{Gate, Policy, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
 use crate::uia::{El, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,6 +55,13 @@ pub struct Worker {
     aim: Option<El>,
     front: Option<behind::Front>,
     cursor: (i32, i32),
+    /// 이번 묶음을 시작할 때 있던 창들
+    before: HashSet<Hwnd>,
+    /// 최근에 해낸 단계들. 명령으로 저장할 때 쓴다. 파일로 남기지 않는다
+    recent: VecDeque<Step>,
+    recent_at: Option<replay::Place>,
+    /// 이 단계가 가리키는 것이 나타나기를 기다릴 시간
+    patience: Option<Duration>,
     /// 방금 멈춘 동작에 필요한 승인
     wanted: Option<Consent>,
     /// 승인을 기다리는 단계들
@@ -165,7 +174,7 @@ impl Worker {
         Ok(Worker {
             pol, desk, link, hand, web: web::Web::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, aim: None, front: None, cursor: (0, 0),
-            wanted: None, pending: None, granted: None,
+            before: HashSet::new(), recent: VecDeque::new(), recent_at: None, patience: None, wanted: None, pending: None, granted: None,
         })
     }
 
@@ -181,6 +190,7 @@ impl Worker {
             // 사용자가 PC에서 직접 하고 대화로 알려 준 경우
             Request::Approve { code, note } if !note.trim().is_empty() && self.desk.withdraw(&code, "완료", true, "사용자가 마쳤다고 함".into()) => { self.hand.take(&code); Ok("넘긴 일을 끝냄. look으로 이어서 하세요".into()) }
             Request::Deny { code } if self.desk.withdraw(&code, "거절", false, "사용자가 거절함".into()) => { self.hand.take(&code); Ok("거절함".into()) }
+            Request::Recent => Ok(self.recent_lines()),
             Request::Look { window: None, .. } => Ok(self.windows()),
             Request::Look { window: Some(w), all, find } => self.look(&w, all, find.as_deref()),
             Request::Do { steps } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps), vec![]) }
@@ -239,6 +249,7 @@ impl Worker {
                 None => Err(format!("{spec} 창을 모름. look을 먼저 하세요")),
             };
         }
+        if let Some(p) = Pick::parse(spec) { return replay::find_window(&p, spec, &self.before, self.patience); }
         win::find(spec).map(|w| w.hwnd).ok_or_else(|| format!("창을 못 찾음: {spec}"))
     }
 
@@ -318,12 +329,15 @@ impl Worker {
     fn run(&mut self, steps: &[Step]) -> Response {
         let t = Instant::now();
         let (user, busy) = (win::foreground(), self.in_use());
-        let before: HashSet<Hwnd> = win::all().into_iter().collect();
+        // 숨어 있다 다시 뜨는 창도 새 창이다 (트레이로 내려간 앱)
+        let before: HashSet<Hwnd> = win::list().into_iter().map(|w| w.hwnd).collect();
+        self.before = before.clone();
+        self.web.start();
         let mut out = vec![];
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {
             let verb = match s.verbs()[..] { [v] => Ok(v), [] => Err("할 일이 없는 단계".to_string()), _ => Err("한 단계에는 동작 하나만".into()) };
-            let r = verb.clone().and_then(|_| halted()).and_then(|_| self.step(s));
+            let r = verb.clone().and_then(|_| halted()).and_then(|_| self.once(s));
             let v = verb.unwrap_or("?");
             self.record(v, &r);
             match r {
@@ -417,9 +431,9 @@ impl Worker {
         out
     }
 
-    fn spot(&self, t: &Target, within: &Option<String>) -> R<Spot> {
+    fn spot(&mut self, t: &Target, within: &Option<String>) -> R<Spot> {
         match t {
-            Target::Ref(r) => Ok(Spot::El(Box::new(self.el(r)?))),
+            Target::Ref(r) => Ok(Spot::El(Box::new(self.el(r, within)?))),
             Target::At([x, y]) => {
                 let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("좌표를 쓸 때는 in에 창을 적으세요")? };
                 let s = self.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
@@ -429,7 +443,8 @@ impl Worker {
         }
     }
 
-    fn el(&self, r: &str) -> R<El> {
+    fn el(&mut self, r: &str, within: &Option<String>) -> R<El> {
+        if let Some(p) = Pick::parse(r) { return self.find_el(&p, r, within); }
         let n: u32 = r.strip_prefix('e').and_then(|n| n.parse().ok()).ok_or_else(|| format!("요소 번호가 아님: {r}"))?;
         self.els.get(&n).cloned().ok_or_else(|| format!("{r}를 모름. look을 다시 하세요"))
     }
@@ -704,16 +719,23 @@ impl Worker {
             return Ok(format!("{}칸", n));
         }
         if let Some(r) = &s.set {
-            let e = self.el(r)?;
+            let e = self.el(r, &s.r#in)?;
             let text = s.text.as_deref().ok_or("set에는 text가 필요함")?;
             if e.password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
             self.target(e.hwnd);
+            let was = e.value_now();
             e.set(text)?;
+            // 받아들인 척만 하는 칸이 있다. 모르고 Enter를 치면 엉뚱한 것이 나간다
+            if let Some(was) = was.filter(|w| matches!(e.kind_name(), "edit" | "doc") && w != text) {
+                let same = || e.value_now().is_some_and(|n| n == was && (text.is_empty() || check_typed(text, &n).is_err()));
+                let t = Instant::now();
+                while same() { if t.elapsed() > Duration::from_millis(500) { return Err("넣었지만 칸이 그대로임. type을 쓰세요".into()); } sleep(20); }
+            }
             return Ok(format!("\"{}\"에 {}자 넣음", e.name, text.chars().count()));
         }
         if let Some(text) = &s.r#type {
             let mut within = s.r#in.clone();
-            let into = s.into.as_ref().map(|r| self.el(r)).transpose()?;
+            let into = s.into.as_ref().map(|r| self.el(r, &s.r#in)).transpose()?;
             if into.as_ref().is_some_and(|e| e.password) { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
             if let Some(r) = self.type_behind(s, into.as_ref(), text) { return r; }
             if let Some(e) = &into {
@@ -736,9 +758,9 @@ impl Worker {
                 if matches!(c, '\n' | '\r') { self.typed.1.clear(); } else { self.typed.1.push(*c); }
                 sleep(4);
             }
-            if let Some(r) = &s.into && !text.is_empty() {
+            if let Some(e) = &into && !text.is_empty() {
                 sleep(60);
-                if let Some(now) = self.el(r)?.value_now() { check_typed(text, &now)?; }
+                if let Some(now) = e.value_now() { check_typed(text, &now)?; }
             }
             return Ok(format!("{}자 입력", chars.len()));
         }
@@ -763,14 +785,26 @@ impl Worker {
             return Ok(win::title(w));
         }
         if let Some(what) = &s.open { return self.open(what); }
+        if let Some(spec) = &s.close {
+            let w = self.window(spec)?;
+            if s.new && self.before.contains(&w) { return Ok("전부터 열려 있던 창이라 둠".into()); }
+            let name = win::title(w);
+            win::close(w)?;
+            let t = Instant::now();
+            while win::usable(w) { if t.elapsed() > Duration::from_secs(3) { return Err(format!("\"{name}\" 창이 닫히지 않음. 저장할지 묻고 있을 수 있음")); } sleep(50); }
+            if self.cur == Some(w) { self.cur = None; }
+            return Ok(name);
+        }
         if let Some(q) = &s.wait_for {
             let w = match &s.r#in { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
             self.cur = Some(w);
             let (t, q) = (Instant::now(), q.to_lowercase());
             let limit = Duration::from_millis(s.wait.unwrap_or(5000).min(60_000));
+            let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
             loop {
                 halted()?;
-                let hit = self.read(w)?.into_iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(&q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(&q))));
+                let els = self.read(w)?;
+                let hit = if let Some(p) = &pick { replay::shown(&els, p) } else { els.into_iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(&q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(&q)))) };
                 if hit { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
                 if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
                 sleep(100);
@@ -792,7 +826,7 @@ impl Worker {
         let mut buf = [0u16; 1024];
         let n = unsafe { SearchPathW(None, &HSTRING::from(what), w!(".exe"), Some(&mut buf), None) } as usize;
         let path = if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { what.to_string() };
-        let (user, before) = (win::foreground(), win::all().into_iter().collect::<HashSet<Hwnd>>());
+        let (user, before) = (win::foreground(), win::list().into_iter().map(|w| w.hwnd).collect::<HashSet<Hwnd>>());
         std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(6) {

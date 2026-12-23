@@ -1,0 +1,17 @@
+{
+  "about": "카카오톡 보내기. 받는 사람은 채팅방 이름과 똑같이",
+  "args": ["받는 사람", "글"],
+  "steps": [
+    {"open":"kakaotalk:","unless":["KakaoTalkUI \"카카오톡\"","KakaoTalkUI \"{받는 사람}\""]},
+    {"click":"tab \"채팅\"","in":"KakaoTalkUI \"카카오톡\"","unless":["KakaoTalkUI \"{받는 사람}\"","button \"채팅 목록 메뉴\""]},
+    {"click":"button \"통합검색 Ctrl+F\"","in":"KakaoTalkUI \"카카오톡\"","unless":["KakaoTalkUI \"{받는 사람}\"","edit \"채팅방, 참여자 검색\""]},
+    {"set":"edit \"채팅방, 참여자 검색\"","text":"{받는 사람}","in":"KakaoTalkUI \"카카오톡\"","unless":"KakaoTalkUI \"{받는 사람}\""},
+    {"wait":400,"unless":"KakaoTalkUI \"{받는 사람}\""},
+    {"double":"item \"{받는 사람}, *\"","in":"KakaoTalkUI \"카카오톡\"","unless":"KakaoTalkUI \"{받는 사람}\""},
+    {"set":"edit = \"\"","text":"{글}","in":"KakaoTalkUI \"{받는 사람}\""},
+    {"click":"button \"전송\""},
+    {"wait_for":"button \"전송\" [비활성]"},
+    {"close":"KakaoTalkUI \"{받는 사람}\"","new":true},
+    {"set":"edit \"채팅방, 참여자 검색\"","text":"","in":"KakaoTalkUI \"카카오톡\"","unless":"KakaoTalkUI \"{받는 사람}\""}
+  ]
+}

@@ -211,7 +211,7 @@ try {
   const m = c.mcp(), hi = (await m.ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })).result;
   m.note('notifications/initialized');
   const list = (await m.ask('tools/list')).result.tools.map((t) => t.name).join();
-  check('MCP 인사와 도구 목록', hi.protocolVersion === '2025-06-18' && hi.capabilities.tools && list === 'look,do,shot,wait,hand,approve,run', JSON.stringify([hi, list]));
+  check('MCP 인사와 도구 목록', hi.protocolVersion === '2025-06-18' && hi.capabilities.tools && list === 'look,do,shot,wait,hand,save,approve,run', JSON.stringify([hi, list]));
   r = await m.tool('do', { steps: [{ open: `${URL0}/` }] });
   const o5 = r.content[0].text;
   check('MCP로 열고 읽기', !r.isError && o5.includes('title "가짜 가게"'), o5);

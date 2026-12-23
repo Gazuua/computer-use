@@ -1,8 +1,9 @@
-//! 엔진에 일을 시키는 명령줄. `pc mcp`로 켜면 같은 일을 MCP로 받는다. 모르는 이름은 `commands/`에서 찾는다.
+//! 엔진에 일을 시키는 명령줄. `pc mcp`로 켜면 같은 일을 MCP로 받는다. 모르는 이름은 저장한 명령과 `commands/`에서 찾는다.
 mod cmds;
 mod mcp;
 
 use pc_engine::proto::{Request, Response};
+use pc_engine::saved::Saved;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const HELP: &str = "\
@@ -13,6 +14,8 @@ pc approve <번호> \"사용자가 한 말\"   승인을 기다리는 동작을 
 pc wait <번호>               폰에서 승인할 때까지 기다렸다가 결과를 받음
 pc hand <창> \"할 일\"        로그인·캡차·인증처럼 사용자가 직접 할 일을 폰의 원격 화면으로 넘김
 pc shot <창> [파일.png]
+pc save                      최근에 해낸 단계를 다시 쓸 수 있는 모양으로 보여 줌
+pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\", \"args\", \"steps\"} JSON). 파일이 없으면 지금 내용을 보여 줌
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
 pc reload                    고친 크롬 확장을 다시 읽음
 pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
@@ -21,7 +24,10 @@ pc status
 
 <창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부.
 단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
-      focus open wait wait_for / 좌표를 쓸 때는 in
+      focus open close wait wait_for / 좌표를 쓸 때는 in
+번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
+    창은 앱 \"제목\". 나타날 때까지 기다리고, 하나로 정해지지 않으면 멈춤
+    unless: 이 줄이 이미 보이면 건너뜀 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
     key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
@@ -46,6 +52,30 @@ fn connect() -> Result<std::fs::File, String> {
     Err("엔진이 바쁨".into())
 }
 
+/// 추가 기능이 가릴 수 없는 이름
+const OWN: [&str; 13] = ["look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
+
+/// 저장한 명령을 그대로 다시 한다. 잘되면 짧게, 멈추면 어디서 왜 멈췄는지까지 돌려준다.
+fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
+    let file = cmds::saved_file(name)?;
+    let t = std::time::Instant::now();
+    Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps })).and_then(|(r, _)| {
+        if r.ok { Ok(format!("{name}: 됨 ({:.1}초)", t.elapsed().as_secs_f64())) } else { Err(r.text) }
+    }))
+}
+
+/// 저장하거나, 저장할 거리를 보여 준다.
+fn save(name: Option<&str>, body: Option<Saved>) -> Result<String, String> {
+    match (name, body) {
+        (None, _) => send(&Request::Recent).and_then(|(r, _)| if r.ok { Ok(r.text) } else { Err(r.text) }),
+        (Some(n), None) => cmds::saved_file(n).ok_or_else(|| format!("저장한 명령이 없음: {n}")).and_then(|f| std::fs::read_to_string(f).map_err(|e| e.to_string())),
+        (Some(n), Some(s)) => {
+            if OWN.contains(&n) || cmds::dir().is_some_and(|d| d.join(format!("{n}.py")).exists()) { return Err(format!("이미 쓰는 이름: {n}")); }
+            s.save(n).map(|f| format!("저장함: {} -> {}", s.usage(n), f.display()))
+        }
+    }
+}
+
 /// 엔진에 한 번 묻고 답을 받는다. 그림이 있으면 뒤에 따라온다.
 fn send(req: &Request) -> Result<(Response, Vec<u8>), String> {
     let mut f = connect()?;
@@ -64,7 +94,18 @@ fn send(req: &Request) -> Result<(Response, Vec<u8>), String> {
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") { return mcp::serve(); }
     let mut a: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(r) = a.first().and_then(|n| cmds::run(n, &a[1..])) { std::process::exit(r.unwrap_or_else(|e| fail(e)) as i32) }
+    if let Some(n) = a.first().filter(|n| !OWN.contains(&n.as_str())) {
+        if let Some(r) = replay(n, &a[1..]) { return match r { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
+        if let Some(r) = cmds::run(n, &a[1..]) { std::process::exit(r.unwrap_or_else(|e| fail(e)) as i32) }
+    }
+    if a.first().is_some_and(|n| n == "save") {
+        let body = a.get(2).map(|f| {
+            let mut t = String::new();
+            let r = if f == "-" { std::io::stdin().read_to_string(&mut t).map(|_| t) } else { std::fs::read_to_string(f) };
+            r.map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("형식 오류: {e}"))).unwrap_or_else(|e| fail(e))
+        });
+        return match save(a.get(1).map(String::as_str), body) { Ok(t) => println!("{t}"), Err(e) => fail(e) };
+    }
     let mut take = |flag: &str, value: bool| -> Option<String> {
         let i = a.iter().position(|x| x == flag)?;
         a.remove(i);

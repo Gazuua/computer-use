@@ -1,5 +1,6 @@
 //! 크롬 탭. 읽고 누르는 일은 확장(extension/)이 하고, 무엇을 승인받을지는 여기서 정한다.
 use super::*;
+use crate::pick::Seen;
 use crate::policy::To;
 use serde_json::{Value, json};
 
@@ -23,9 +24,14 @@ pub(super) struct Web {
     scale: HashMap<u32, f64>,
     /// 탭 하나의 주소 (기록용)
     host: String,
+    /// 이번 묶음에서 새로 연 탭
+    made: HashSet<u32>,
+    /// 누른 뒤 페이지가 가라앉기를 아직 기다리지 않았다
+    acted: bool,
 }
 
 impl Web {
+    pub fn start(&mut self) { self.made.clear(); self.acted = false; }
     pub fn host(&self) -> String { format!("chrome · {}", self.host) }
 }
 
@@ -87,6 +93,7 @@ impl Worker {
             return if self.web.tabs.contains_key(&n) { Ok(Some(n)) } else { Err(format!("{spec} 탭을 모름. look을 먼저 하세요")) };
         }
         if number(spec, 'w').is_some() || !self.link.up() { return Ok(None); }
+        if let Some(p) = Pick::parse(spec) { return if p.is_tab() { self.find_tab(&p, spec).map(Some) } else { Ok(None) }; }
         let q = spec.to_lowercase();
         // 크롬이 아닌 앱이 먼저다. 크롬 창의 제목은 보이는 탭의 제목이라 탭으로 다룬다
         if win::find(spec).is_some_and(|w| w.app != "chrome" || "chrome".contains(&q)) { return Ok(None); }
@@ -222,33 +229,121 @@ impl Worker {
         number(r, 'e').and_then(|n| self.web.els.get(&n)).map(|e| On::El(Box::new(e.clone())))
     }
 
+    /// 번호나 줄이 가리키는 크롬 요소. 앱에서 할 일이면 None.
+    fn web_on(&mut self, r: &str, within: Option<u32>) -> R<Option<On>> {
+        let Some(p) = Pick::parse(r) else { return Ok(self.web_ref(r)) };
+        if within.or(self.web.cur).is_none() { return Ok(None); }
+        self.web_find(&p, r, within).map(|e| Some(On::El(Box::new(e))))
+    }
+
+    /// 줄로 찾기. 누른 뒤라면 페이지가 가라앉고 나서, 나타나 자리를 잡을 때까지 기다린다.
+    fn web_find(&mut self, p: &Pick, spec: &str, within: Option<u32>) -> R<WebEl> {
+        let mut tab = within.or(self.web.cur).ok_or("어느 탭인지 in에 적으세요")?;
+        if std::mem::take(&mut self.web.acted) && let Some(c) = self.web.cur && let Ok(v) = self.id(c).and_then(|id| self.chrome("settle", json!({ "tab": id }))) && v["opened"] == true {
+            let n = self.tab(&v).n;
+            self.web.made.insert(n);
+            // 눌러서 새 탭이 열렸으면 그 탭에서 이어 한다
+            if within.is_none() { tab = n; }
+        }
+        let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(Duration::from_secs(8)));
+        loop {
+            halted()?;
+            // 넘어가는 중에는 읽지 못할 수 있다
+            let why = match self.web_read(tab, false) {
+                Err(e) => e,
+                Ok(v) => match p.one(&seen(&v.els)) {
+                    Err(e) => { was = None; e }
+                    Ok(i) => {
+                        let (n, e) = v.els[i].clone();
+                        if was == Some(n) {
+                            if !self.web.seen.contains_key(&tab) { self.web_keep(&v); }
+                            return Ok(e);
+                        }
+                        was = Some(n);
+                        sleep(50);
+                        continue;
+                    }
+                },
+            };
+            if t.elapsed() > limit { return Err(format!("{spec} {why}")); }
+            sleep(150);
+        }
+    }
+
+    fn find_tab(&mut self, p: &Pick, spec: &str) -> R<u32> {
+        let (t, limit) = (Instant::now(), self.patience.unwrap_or(Duration::from_secs(5)));
+        loop {
+            halted()?;
+            let tabs = self.tabs()?;
+            let new: Vec<bool> = tabs.iter().map(|t| self.web.made.contains(&t.n)).collect();
+            match p.one_or_new(&tab_seen(&tabs), &new) {
+                Ok(i) => return Ok(tabs[i].n),
+                Err(e) if t.elapsed() > limit => return Err(format!("{spec} 탭 {e}")),
+                Err(_) => sleep(150),
+            }
+        }
+    }
+
+    fn tabs(&mut self) -> R<Vec<Tab>> {
+        Ok(self.chrome("tabs", json!({}))?.as_array().into_iter().flatten().map(|t| self.tab(t)).collect())
+    }
+
+    /// 지금 보이는지만 본다. 기다리지 않는다.
+    pub(super) fn web_there(&mut self, p: &Pick, tab: Option<u32>) -> R<bool> {
+        if p.is_tab() { return Ok(p.any(&tab_seen(&self.tabs()?))); }
+        let tab = tab.or(self.web.cur).ok_or("어느 탭인지 in에 적으세요")?;
+        Ok(p.any(&seen(&self.web_read(tab, false)?.els)))
+    }
+
+    /// 요소 번호를 다시 찾을 수 있는 줄로.
+    pub(super) fn web_line_of(&mut self, n: u32) -> Option<(String, u32)> {
+        let tab = self.web.els.get(&n)?.tab;
+        let had: Vec<(u32, WebEl)> = self.web.seen.get(&tab)?.keys().filter_map(|k| Some((*k, self.web.els.get(k)?.clone()))).collect();
+        let line = Pick::of(&seen(&had), had.iter().position(|(k, _)| *k == n)?);
+        if !Pick::parse(&line).is_some_and(|p| p.counted()) { return Some((line, tab)); }
+        // 같은 것이 여럿이면 몇째인지는 다시 읽어야 안다
+        let els = self.web_read(tab, false).ok()?.els;
+        let at = els.iter().position(|(k, _)| *k == n)?;
+        Some((Pick::of(&seen(&els), at), tab))
+    }
+
+    /// 탭을 가리키는 줄. 제목은 자주 바뀌므로 주소로 정해지면 주소로 적는다.
+    pub(super) fn tab_line_of(&mut self, tab: u32) -> Option<String> {
+        let tabs = self.tabs().ok()?;
+        let t = tabs.iter().find(|t| t.n == tab)?;
+        let name = if tabs.iter().filter(|o| o.host == t.host).count() == 1 { "*".to_string() } else { crate::pick::escape(&t.title) };
+        Some(format!("chrome \"{name}\" = \"{}\"", t.host))
+    }
+
     /// 이 단계가 크롬 탭에서 할 일인지.
     pub(super) fn web_step(&mut self, s: &Step) -> Option<R<String>> {
-        if s.wait.is_some() && s.wait_for.is_none() { return None; }
+        if s.verbs() == ["wait"] { return None; }
         if let Some(u) = &s.open {
             return (is_url(u) && self.link.up()).then(|| self.web_open(u, &s.r#in));
         }
-        let within = match s.r#in.as_deref().or(s.focus.as_deref()).map(|w| self.tab_spec(w)) {
+        let within = match s.r#in.as_deref().or(s.focus.as_deref()).or(s.close.as_deref()).map(|w| self.tab_spec(w)) {
             Some(Err(e)) => return Some(Err(e)),
             Some(Ok(None)) => { self.web.cur = None; return None }
             Some(Ok(t)) => t,
             None => None,
         };
         let on = match [&s.click, &s.double, &s.right, &s.hover, &s.drag, &s.scroll].into_iter().flatten().next() {
-            Some(Target::Ref(r)) => self.web_ref(r),
+            Some(Target::Ref(r)) => match self.web_on(r, within) { Ok(on) => on, Err(e) => return Some(Err(e)) },
             Some(Target::At([x, y])) => within.or(self.web.cur).map(|t| {
                 let k = self.web.scale.get(&t).copied().unwrap_or(0.0);
                 On::At(t, *x as f64 / k, *y as f64 / k)
             }),
             None => match s.set.as_ref().or(s.into.as_ref()) {
-                Some(r) => self.web_ref(r),
+                Some(r) => match self.web_on(r, within) { Ok(on) => on, Err(e) => return Some(Err(e)) },
                 None => within.or(self.web.cur).map(On::Tab),
             },
         };
         let Some(on) = on else { self.web.cur = None; return None };
         let tab = match &on { On::El(e) => e.tab, On::At(t, ..) | On::Tab(t) => *t };
         self.web.cur = Some(tab);
-        Some(self.web_do(s, on, tab))
+        let r = self.web_do(s, on, tab);
+        self.web.acted = r.is_ok() && s.wait_for.is_none() && s.scroll.is_none();
+        Some(r)
     }
 
     fn act(&self, e: &WebEl, f: &str, args: Value) -> R<Value> {
@@ -292,7 +387,7 @@ impl Worker {
         }
         if s.drag.is_some() {
             let from = el("끌기")?;
-            let to = match &s.to { Some(Target::Ref(r)) => self.web_ref(r), _ => None };
+            let to = match &s.to { Some(Target::Ref(r)) => self.web_on(r, Some(tab))?, _ => None };
             let Some(On::El(to)) = to else { return Err("drag의 to에는 같은 탭의 요소 번호가 필요함".into()) };
             // 놓을 곳을 먼저 화면에 들이고, 끌 것의 자리는 마지막에 잰다
             self.web_spot(&to)?;
@@ -351,6 +446,12 @@ impl Worker {
             let doc = at.map(|(e, _)| e.doc);
             return self.chrome("act", json!({ "tab": self.id(tab)?, "doc": doc, "fn": "key", "args": [combo] })).map(|_| combo.clone());
         }
+        if s.close.is_some() {
+            if s.new && !self.web.made.contains(&tab) { return Ok("전부터 열려 있던 탭이라 둠".into()); }
+            self.chrome("nav", json!({ "tab": self.id(tab)?, "to": "close" }))?;
+            self.web.cur = None;
+            return Ok("탭 닫음".into());
+        }
         if s.focus.is_some() {
             self.web_front(tab)?;
             if let Some(f) = &mut self.front { f.stay = true; }
@@ -359,8 +460,15 @@ impl Worker {
         if let Some(q) = &s.wait_for {
             let (t, q) = (Instant::now(), q.to_lowercase());
             let limit = Duration::from_millis(s.wait.unwrap_or(8000).min(60_000));
+            let pick = replay::element(s.wait_for.as_deref().unwrap_or(""));
             loop {
                 halted()?;
+                if let Some(p) = &pick {
+                    if self.web_read(tab, false).is_ok_and(|v| p.any(&seen(&v.els))) { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
+                    if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
+                    sleep(200);
+                    continue;
+                }
                 // 넘어가는 중에는 읽지 못할 수 있다
                 if self.web_read(tab, false).is_ok_and(|p| p.els.iter().any(|(_, e)| e.line.to_lowercase().contains(&q))) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
@@ -377,6 +485,7 @@ impl Worker {
         let id = match tab { Some(t) => Some(self.id(t)?), None => None };
         let v = self.chrome("open", json!({ "url": url, "tab": id }))?;
         let t = self.tab(&v);
+        if tab.is_none() { self.web.made.insert(t.n); }
         self.web.cur = Some(t.n);
         self.web.host = t.host.clone();
         Ok(t.line())
@@ -436,6 +545,14 @@ impl Worker {
         let r = win::web_view(w, (f("w") * dpr) as i32, (f("h") * dpr) as i32).ok_or("크롬 화면의 자리를 찾지 못함. 옆 패널이나 개발자 도구가 열려 있으면 닫으세요")?;
         Ok((w, r.left + (f("x") * dpr) as i32, r.top + (f("y") * dpr) as i32))
     }
+}
+
+fn seen(els: &[(u32, WebEl)]) -> Vec<Seen<'_>> {
+    els.iter().map(|(_, e)| Seen { kind: e.line.split(' ').next().unwrap_or(""), name: &e.name, value: &e.value, line: &e.line }).collect()
+}
+
+fn tab_seen(tabs: &[Tab]) -> Vec<Seen<'_>> {
+    tabs.iter().map(|t| Seen { kind: "chrome", name: &t.title, value: &t.host, line: "" }).collect()
 }
 
 /// 넘치면 지금 보이는 자리부터 보여 준다.

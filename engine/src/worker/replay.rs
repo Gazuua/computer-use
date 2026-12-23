@@ -1,0 +1,154 @@
+//! 번호 대신 `look`에 보이는 줄로 찾기, 그리고 해낸 단계를 그 모양으로 적어 두기.
+use super::*;
+use crate::pick::{Seen, escape};
+
+/// 앱의 요소나 창이 나타나기를 기다리는 시간. 단계에 wait가 있으면 그만큼
+const PATIENT: Duration = Duration::from_secs(5);
+/// 적어 두는 단계 수
+const KEEP: usize = 60;
+
+/// 단계를 한 곳. 바뀌었을 때만 `in`을 적는다.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Place { Tab(u32), Win(Hwnd) }
+
+/// 글이 아니라 요소를 가리키는 줄이면.
+pub(super) fn element(s: &str) -> Option<Pick> { Pick::parse(s).filter(Pick::is_element) }
+
+fn seen<'a>(els: &'a [(u32, El)], lines: &'a [String]) -> Vec<Seen<'a>> {
+    els.iter().zip(lines).map(|((_, e), l)| Seen { kind: e.kind_name(), name: &e.name, value: e.value.as_deref().unwrap_or(""), line: l }).collect()
+}
+
+fn lines(els: &[(u32, El)]) -> Vec<String> { els.iter().map(|(_, e)| e.line()).collect() }
+
+pub(super) fn shown(els: &[(u32, El)], p: &Pick) -> bool {
+    let els: Vec<(u32, El)> = els.iter().filter(|(_, e)| e.useful(false)).cloned().collect();
+    p.any(&seen(&els, &lines(&els)))
+}
+
+fn windows_seen(list: &[Win]) -> Vec<Seen<'_>> {
+    list.iter().map(|w| Seen { kind: &w.app, name: &w.title, value: "", line: "" }).collect()
+}
+
+pub(super) fn find_window(p: &Pick, spec: &str, before: &HashSet<Hwnd>, limit: Option<Duration>) -> R<Hwnd> {
+    let (t, limit) = (Instant::now(), limit.unwrap_or(PATIENT));
+    loop {
+        halted()?;
+        let list = win::list();
+        let new: Vec<bool> = list.iter().map(|w| !before.contains(&w.hwnd)).collect();
+        match p.one_or_new(&windows_seen(&list), &new) {
+            Ok(i) => return Ok(list[i].hwnd),
+            Err(e) if t.elapsed() > limit => return Err(format!("{spec} 창 {e}")),
+            Err(_) => sleep(100),
+        }
+    }
+}
+
+impl Worker {
+    /// 나타나서 자리를 잡을 때까지 기다린다. 하나로 정해지지 않으면 누르지 않는다.
+    pub(super) fn find_el(&mut self, p: &Pick, spec: &str, within: &Option<String>) -> R<El> {
+        let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
+        win::unfold(w);
+        self.cur = Some(w);
+        let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(PATIENT));
+        loop {
+            halted()?;
+            let mut els = self.read(w)?;
+            els.retain(|(_, e)| e.useful(false));
+            match p.one(&seen(&els, &lines(&els))) {
+                Ok(i) => {
+                    let (n, e) = els[i].clone();
+                    if was == Some(e.rect) {
+                        self.els.insert(n, e.clone());
+                        // 처음 보는 창이면 지금 모습을 기준으로 바뀐 것을 알린다
+                        if !self.seen.contains_key(&w) { self.remember(w, &els); }
+                        return Ok(e);
+                    }
+                    was = Some(e.rect);
+                    sleep(50);
+                }
+                Err(e) if t.elapsed() > limit => return Err(format!("{spec} {e}")),
+                Err(_) => { was = None; sleep(100); }
+            }
+        }
+    }
+
+    /// 지금 보이는지만 본다. 기다리지 않는다.
+    fn there(&mut self, spec: &str, within: &Option<String>) -> R<bool> {
+        let p = Pick::parse(spec).ok_or_else(|| format!("unless에는 look에 보이는 줄을 적으세요: {spec}"))?;
+        if p.is_tab() && self.link.up() { return self.web_there(&p, None); }
+        if !p.is_element() { return Ok(p.any(&windows_seen(&win::list()))); }
+        let tab = match within { Some(s) => self.tab_spec(s)?, None => self.web.cur };
+        if tab.is_some() { return self.web_there(&p, tab); }
+        let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
+        win::unfold(w);
+        Ok(shown(&self.read(w)?, &p))
+    }
+
+    pub(super) fn once(&mut self, s: &Step) -> R<String> {
+        self.patience = s.wait.filter(|_| s.wait_for.is_none()).map(|ms| Duration::from_millis(ms.min(60_000)));
+        let r = self.unless_there(s);
+        self.patience = None;
+        r
+    }
+
+    fn unless_there(&mut self, s: &Step) -> R<String> {
+        for u in s.unless.iter().flat_map(|u| u.all()) { if self.there(u, &s.r#in)? { return Ok("이미 있어 건너뜀".into()); } }
+        let (kept, at) = self.reusable(s);
+        let r = self.step(s)?;
+        self.recent_at = if s.open.is_some() { self.place() } else { at };
+        self.recent.push_back(kept);
+        if self.recent.len() > KEEP { self.recent.pop_front(); }
+        Ok(r)
+    }
+
+    fn place(&self) -> Option<Place> { self.web.cur.map(Place::Tab).or(self.cur.map(Place::Win)) }
+
+    fn line_of(&mut self, r: &str) -> Option<(String, Place)> {
+        let n: u32 = r.strip_prefix('e')?.parse().ok()?;
+        if let Some((line, tab)) = self.web_line_of(n) { return Some((line, Place::Tab(tab))); }
+        let e = self.els.get(&n)?;
+        // 메뉴처럼 제목 없는 창은 본 창에서 찾는다
+        let w = if win::title(e.hwnd).is_empty() { self.cur? } else { e.hwnd };
+        let had: Vec<(u32, El)> = self.seen.get(&w)?.keys().filter_map(|k| Some((*k, self.els.get(k)?.clone()))).collect();
+        let line = Pick::of(&seen(&had, &lines(&had)), had.iter().position(|(k, _)| *k == n)?);
+        if !Pick::parse(&line).is_some_and(|p| p.counted()) { return Some((line, Place::Win(w))); }
+        // 같은 것이 여럿이면 몇째인지는 다시 읽어야 안다
+        let mut els = self.read(w).ok()?;
+        els.retain(|(_, e)| e.useful(false));
+        let at = els.iter().position(|(k, _)| *k == n)?;
+        Some((Pick::of(&seen(&els, &lines(&els)), at), Place::Win(w)))
+    }
+
+    fn place_line(&mut self, p: Place) -> Option<String> {
+        match p {
+            Place::Tab(t) => self.tab_line_of(t),
+            Place::Win(w) => Some(format!("{} \"{}\"", exe(w).trim_end_matches(".exe"), escape(&win::title(w)))),
+        }
+    }
+
+    /// 창이나 탭의 번호면 어디인지.
+    fn place_of(&self, spec: &str) -> Option<Place> {
+        let n = |c: char| spec.strip_prefix(c).and_then(|n| n.parse::<u32>().ok());
+        n('t').map(Place::Tab).or_else(|| self.wins.get(&n('w')?).map(|(w, _)| Place::Win(*w)))
+    }
+
+    /// 번호를 줄로 바꾼 단계와, 그 단계를 할 곳. 하고 나면 화면이 바뀌므로 하기 전에 만든다.
+    fn reusable(&mut self, s: &Step) -> (Step, Option<Place>) {
+        let (mut out, mut at) = (s.clone(), None);
+        let refs = [&mut out.click, &mut out.double, &mut out.right, &mut out.hover, &mut out.drag, &mut out.scroll, &mut out.to].into_iter().flatten()
+            .filter_map(|t| match t { Target::Ref(r) => Some(r), Target::At(_) => None }).chain([&mut out.set, &mut out.into].into_iter().flatten());
+        for r in refs { if let Some((line, p)) = self.line_of(r) { *r = line; at = Some(p); } }
+        for spec in [&mut out.r#in, &mut out.focus, &mut out.close].into_iter().flatten() {
+            if let Some(p) = self.place_of(spec) { at = Some(p); if let Some(l) = self.place_line(p) { *spec = l; } }
+        }
+        if out.r#in.is_some() || out.focus.is_some() || out.close.is_some() || out.open.is_some() || out.verbs() == ["wait"] { return (out, at.or(self.recent_at)); }
+        let at = at.or(self.place());
+        if at != self.recent_at && let Some(p) = at { out.r#in = self.place_line(p); }
+        (out, at)
+    }
+
+    pub(super) fn recent_lines(&self) -> String {
+        if self.recent.is_empty() { return "아직 해낸 단계가 없음".into(); }
+        self.recent.iter().filter_map(|s| serde_json::to_string(s).ok()).collect::<Vec<_>>().join("\n")
+    }
+}

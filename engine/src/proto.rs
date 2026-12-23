@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 pub enum Request {
     Look { window: Option<String>, #[serde(default)] all: bool, find: Option<String> },
     Do { steps: Vec<Step> },
+    /// 최근에 해낸 단계들. 번호를 `look`에 보이는 줄로 바꿔서, 저장해 두고 다시 쓸 수 있는 모양으로.
+    Recent,
     /// 승인을 기다리는 동작을 한 번 실행한다. `note`는 사용자가 승인하며 한 말.
     Approve { code: String, note: String },
     /// 폰의 지문 서명으로 승인한다.
@@ -45,12 +47,20 @@ pub struct Response {
     pub bytes: usize,
 }
 
-/// 요소 번호("e12") 또는 `in` 창의 스크린샷 좌표([x, y]).
+/// 요소 번호("e12"), `look`에 보이는 줄(crate::pick), 또는 `in` 창의 스크린샷 좌표([x, y]).
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum Target {
     Ref(String),
     At([i32; 2]),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Lines { One(String), Any(Vec<String>) }
+
+impl Lines {
+    pub fn all(&self) -> &[String] { match self { Lines::One(s) => std::slice::from_ref(s), Lines::Any(v) => v } }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
@@ -67,6 +77,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub focus: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub open: Option<String>,
+    /// 창이나 탭을 닫는다
+    #[serde(skip_serializing_if = "Option::is_none")] pub close: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub wait: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<String>,
     // 덧붙이는 값
@@ -77,6 +89,10 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub amount: Option<i32>,
     /// 진짜 마우스·키보드로 한다
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub mouse: bool,
+    /// 이 줄이 이미 보이면 건너뛴다. 여럿이면 하나라도
+    #[serde(skip_serializing_if = "Option::is_none")] pub unless: Option<Lines>,
+    /// close와 함께: 이번에 새로 뜬 것일 때만
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub new: bool,
 }
 
 impl Step {
@@ -94,9 +110,10 @@ impl Step {
         add(self.key.is_some(), "key");
         add(self.focus.is_some(), "focus");
         add(self.open.is_some(), "open");
+        add(self.close.is_some(), "close");
         add(self.wait_for.is_some(), "wait_for");
-        // wait_for와 같이 쓰면 최대 대기 시간이다
-        add(self.wait.is_some() && self.wait_for.is_none(), "wait");
+        // 다른 동작과 같이 쓰면 그것이 나타나기를 기다리는 최대 시간이다
+        if self.wait.is_some() && v.is_empty() { v.push("wait"); }
         v
     }
 }
@@ -108,12 +125,14 @@ mod tests {
     #[test]
     fn step_forms() {
         let s: Vec<Step> = serde_json::from_str(
-            r#"[{"click":"e12"},{"click":[10,20],"in":"w1"},{"type":"안녕","into":"e3"},{"wait_for":"완료","wait":900}]"#,
+            r#"[{"click":"e12"},{"click":[10,20],"in":"w1"},{"type":"안녕","into":"e3"},{"wait_for":"완료","wait":900},{"click":"button \"a\"","wait":900},{"wait":5}]"#,
         ).unwrap();
         assert_eq!(s[0].verbs(), ["click"]);
         assert_eq!(s[1].click, Some(Target::At([10, 20])));
         assert_eq!(s[2].verbs(), ["type"]);
         assert_eq!(s[3].verbs(), ["wait_for"]);
+        assert_eq!(s[4].verbs(), ["click"]);
+        assert_eq!(s[5].verbs(), ["wait"]);
         assert!(serde_json::from_str::<Step>(r#"{"clik":"e1"}"#).is_err());
     }
 }
