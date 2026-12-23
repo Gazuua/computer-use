@@ -353,6 +353,7 @@ impl Worker {
         }
         if s.focus.is_some() {
             self.web_front(tab)?;
+            if let Some(f) = &mut self.front { f.stay = true; }
             return Ok(format!("t{tab} 앞으로"));
         }
         if let Some(q) = &s.wait_for {
@@ -407,8 +408,9 @@ impl Worker {
 
     /// 탭을 앞으로 가져오고 그 창을 찾는다. 진짜 마우스와 키보드를 쓸 때만 필요하다.
     fn web_front(&mut self, tab: u32) -> R<Hwnd> {
-        self.unmoved()?;
+        self.take_front()?;
         let v = self.chrome("front", json!({ "tab": self.id(tab)? }))?;
+        if let (Some(f), Some(t)) = (&mut self.front, v["was"].as_i64()) { f.tab.get_or_insert(t); }
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(2) {
             if let Some(w) = self.web_window(v["title"].as_str().unwrap_or("")) {

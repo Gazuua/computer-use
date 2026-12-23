@@ -2,6 +2,7 @@ pub mod chrome;
 pub mod desk;
 pub mod hand;
 pub mod input;
+pub mod notice;
 pub mod phone;
 pub mod policy;
 pub mod proto;

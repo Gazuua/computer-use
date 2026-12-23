@@ -22,5 +22,6 @@ ask_format = true           # 디스크를 포맷하기 전에 물음 (터미널
 ask_window = true           # 승인이 필요하면 PC 화면에도 창을 띄움. 폰과 함께 뜨고 먼저 누른 쪽을 따름
 ask_seconds = 0             # PC 창을 띄워 두는 시간(초). 0이면 제한 없음
 approve_minutes = 0         # 승인 요청이 살아 있는 시간(분). 0이면 제한 없음
-stop_on_mouse = true        # 사용자가 마우스를 움직이면 멈춤
+background = true           # 앱도 뒤에서 조작함. 못 하는 단계만 앞에서 하고 쓰던 창을 돌려놓음
+stop_on_mouse = true        # 앞에서 조작하는 동안 사용자가 마우스를 움직이면 멈춤
 stop_key = "ctrl+alt+f10"   # 긴급 정지. 한 번 더 누르면 풀림

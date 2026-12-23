@@ -1,4 +1,5 @@
 //! 요청을 순서대로 처리한다. 한 번에 하나만 돈다.
+mod behind;
 mod hand;
 mod web;
 
@@ -48,6 +49,9 @@ pub struct Worker {
     typed: (Hwnd, String),
     scale: HashMap<Hwnd, f64>,
     cur: Option<Hwnd>,
+    /// 뒤에서 고른 글 칸. 다음에 칠 글과 키가 들어간다
+    aim: Option<El>,
+    front: Option<behind::Front>,
     cursor: (i32, i32),
     /// 방금 멈춘 동작에 필요한 승인
     wanted: Option<Consent>,
@@ -120,6 +124,8 @@ fn halted() -> R<()> {
     if STOP.load(Ordering::SeqCst) { Err("정지 상태. 사용자가 정지 단축키를 다시 눌러야 풀림".into()) } else { Ok(()) }
 }
 
+fn is_enter(combo: &str) -> bool { combo.ends_with("enter") || combo.ends_with("return") || matches!(combo, "ctrl+m" | "ctrl+j") }
+
 fn exe(w: Hwnd) -> String {
     win::processes().remove(&win::pid_of(w)).unwrap_or_default()
 }
@@ -158,7 +164,7 @@ impl Worker {
     pub fn new(pol: Policy, log: PathBuf, phone: PathBuf, desk: Arc<Desk>, link: Arc<Link>, hand: Arc<Hand>) -> R<Worker> {
         Ok(Worker {
             pol, desk, link, hand, web: web::Web::default(), phone, uia: Uia::new()?, log, wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
-            seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, cursor: (0, 0),
+            seen: HashMap::new(), terms: HashMap::new(), typed: (0, String::new()), scale: HashMap::new(), cur: None, aim: None, front: None, cursor: (0, 0),
             wanted: None, pending: None, granted: None,
         })
     }
@@ -270,9 +276,7 @@ impl Worker {
         if let Some(t) = self.tab_spec(spec)? { return self.web_look(t, all, find); }
         self.web.cur = None;
         let w = self.window(spec)?;
-        if let Some(i) = win::info(w, &win::processes(), win::foreground()) && i.minimized {
-            return Err(format!("최소화된 창. 먼저 pc do '[{{\"focus\":\"{spec}\"}}]'"));
-        }
+        win::unfold(w);
         let els = self.read(w)?;
         self.remember(w, &els);
         self.cur = Some(w);
@@ -302,6 +306,7 @@ impl Worker {
         if let Some(t) = self.tab_spec(spec)? { return self.web_shot(t, max); }
         self.web.cur = None;
         let w = self.window(spec)?;
+        win::unfold(w);
         let s = crate::shot::take(w, max.clamp(200, 2576))?;
         self.scale.insert(w, s.scale);
         self.cur = Some(w);
@@ -312,7 +317,7 @@ impl Worker {
 
     fn run(&mut self, steps: &[Step]) -> Response {
         let t = Instant::now();
-        self.cursor = input::cursor();
+        let (user, busy) = (win::foreground(), self.in_use());
         let before: HashSet<Hwnd> = win::all().into_iter().collect();
         let mut out = vec![];
         let mut ok = true;
@@ -338,6 +343,7 @@ impl Worker {
         self.granted = None;
         let acted = t.elapsed().as_millis();
         out.extend(self.changes(&before, ok));
+        self.give_back(user, busy, &before);
         out.push(format!("({acted}ms + 확인 {}ms)", t.elapsed().as_millis() - acted));
         Response { ok, text: out.join("\n"), bytes: 0 }
     }
@@ -440,12 +446,15 @@ impl Worker {
         match s {
             Spot::El(e) if matches!(e.kind_name(), "edit" | "doc") => String::new(),
             Spot::El(e) => e.name.clone(),
-            Spot::At(w, x, y) => self.seen.get(w).into_iter().flat_map(|m| m.keys())
-                .filter_map(|n| self.els.get(n))
-                .filter(|e| !e.name.is_empty() && *x >= e.rect.left && *x < e.rect.right && *y >= e.rect.top && *y < e.rect.bottom)
-                .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64)
-                .map(|e| e.name.clone()).unwrap_or_default(),
+            Spot::At(w, x, y) => self.under(*w, *x, *y).map(|e| e.name).unwrap_or_default(),
         }
+    }
+
+    /// 그 자리에 있던, 이름이 있는 가장 작은 요소.
+    fn under(&self, w: Hwnd, x: i32, y: i32) -> Option<El> {
+        self.seen.get(&w)?.keys().filter_map(|n| self.els.get(n))
+            .filter(|e| !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
+            .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64).cloned()
     }
 
     fn gate(&mut self, name: &str, w: Hwnd) -> R<()> {
@@ -479,6 +488,25 @@ impl Worker {
             Some(c) => self.ask(&format!("디스크 포맷: {}", squeeze(&c, 200)), w),
             None => Ok(()),
         }
+    }
+
+    /// 줄바꿈이 든 글을 넣기 전에.
+    fn gate_lines(&mut self, w: Hwnd, text: &str) -> R<()> {
+        if text.contains('\n') && self.pol.asks_key(&exe(w), "enter") { self.ask("줄바꿈이 든 글 입력 (Enter로 발송될 수 있음)", w)?; }
+        if text.contains(['\n', '\r']) { self.gate_command(w, text)?; }
+        Ok(())
+    }
+
+    /// 키를 누르기 전에. `name`은 그 키를 받을 요소.
+    fn gate_key(&mut self, w: Hwnd, combo: &str, name: &str) -> R<()> {
+        let c = combo.to_lowercase();
+        if self.pol.asks_key(&exe(w), &c) { self.ask(&format!("{combo} · {name}"), w)?; }
+        else if matches!(c.as_str(), "enter" | "return" | "space") { self.gate(name, w)?; }
+        let enter = is_enter(&c);
+        if enter { self.gate_command(w, "")?; }
+        // 포맷 창에서는 Enter나 Alt+S로도 시작된다
+        if (enter || c.starts_with("alt+") && c != "alt+f4") && self.format_window(w, "") { self.ask(&format!("디스크 포맷: {}", win::title(w)), w)?; }
+        Ok(())
     }
 
     /// 드라이브를 포맷하는 창인지. 탐색기·디스크 관리의 「포맷 …」 창과 설정의 포맷 확인.
@@ -594,7 +622,7 @@ impl Worker {
     }
 
     fn point(&mut self, w: Hwnd, x: i32, y: i32) -> R<()> {
-        self.unmoved()?;
+        self.take_front()?;
         if !win::title(w).is_empty() { win::activate(w)?; }
         win::guard_point(w, x, y)?;
         input::move_to(x, y)?;
@@ -606,16 +634,28 @@ impl Worker {
     fn keyboard(&mut self, within: &Option<String>) -> R<(Hwnd, String)> {
         let w = match within { Some(s) => self.window(s)?, None => self.cur.ok_or("어느 창인지 in에 적으세요")? };
         self.cur = Some(w);
-        self.unmoved()?;
+        let aim = self.aim.take().filter(|a| a.hwnd == w);
+        self.take_front()?;
         win::activate(w)?;
+        // 뒤에서 고른 칸이면 이제 진짜로 그 칸에 초점을 둔다
+        if let Some(e) = aim { self.focus_on(&e)?; }
         win::check_front(win::pid_of(w))?;
         let (name, password) = self.uia.focused().unwrap_or_default();
         if password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
         Ok((w, name))
     }
 
+    fn focus_on(&self, e: &El) -> R<()> {
+        e.focus()?;
+        // 초점이 옮겨 가기 전에 치면 앞 글자가 사라진다. 초점을 알려 주지 않는 앱도 있어 오래 기다리지는 않는다
+        let t = Instant::now();
+        while !(e.has_focus() && win::has_keyboard(win::foreground())) && t.elapsed() < Duration::from_millis(400) { sleep(10); }
+        sleep(40);
+        Ok(())
+    }
+
     fn step(&mut self, s: &Step) -> R<String> {
-        if let Some(r) = self.web_step(s) { return r; }
+        if let Some(r) = self.web_step(s) { self.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
             let Some(t) = t else { continue };
             let spot = self.spot(t, &s.r#in)?;
@@ -623,8 +663,9 @@ impl Worker {
             let w = match &spot { Spot::El(e) => e.hwnd, Spot::At(w, ..) => *w };
             self.gate(&name, w)?;
             self.target(w);
-            if let Spot::El(e) = &spot && !s.mouse && !right && let Some(r) = e.press(times == 2) {
-                return r.map(|how| format!("\"{}\" {how}", e.name));
+            if let Spot::El(e) = &spot && !s.mouse && !right {
+                if times == 1 && self.aim_at(s, e) { return Ok(format!("\"{}\" 칸을 고름", e.name)); }
+                if let Some(r) = e.press(times == 2) { return r.map(|how| format!("\"{}\" {how}", e.name)); }
             }
             let (w, x, y) = self.locate(&spot)?;
             self.point(w, x, y)?;
@@ -654,10 +695,11 @@ impl Worker {
         }
         if let Some(t) = &s.scroll {
             let sp = self.spot(t, &s.r#in)?;
+            let n = s.amount.unwrap_or(3).clamp(-50, 50);
+            if let Some(r) = self.scroll_behind(s, &sp, n) { return r; }
             let (w, x, y) = self.locate(&sp)?;
             self.target(w);
             self.point(w, x, y)?;
-            let n = s.amount.unwrap_or(3).clamp(-50, 50);
             for _ in 0..n.abs() { input::wheel(n.signum())?; sleep(10); }
             return Ok(format!("{}칸", n));
         }
@@ -671,24 +713,19 @@ impl Worker {
         }
         if let Some(text) = &s.r#type {
             let mut within = s.r#in.clone();
-            if let Some(r) = &s.into {
-                let e = self.el(r)?;
-                if e.password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
+            let into = s.into.as_ref().map(|r| self.el(r)).transpose()?;
+            if into.as_ref().is_some_and(|e| e.password) { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
+            if let Some(r) = self.type_behind(s, into.as_ref(), text) { return r; }
+            if let Some(e) = &into {
                 self.target(e.hwnd);
+                self.take_front()?;
+                self.aim = None;
                 if !win::title(e.hwnd).is_empty() { win::activate(e.hwnd)?; }
-                e.focus()?;
-                // 초점이 옮겨 가기 전에 치면 앞 글자가 사라진다. 초점을 알려 주지 않는 앱도 있어 오래 기다리지는 않는다
-                let t = Instant::now();
-                while !(e.has_focus() && win::has_keyboard(win::foreground())) && t.elapsed() < Duration::from_millis(400) { sleep(10); }
-                sleep(40);
+                self.focus_on(e)?;
                 within = None;
             }
             let (w, _) = self.keyboard(&within)?;
-            if text.contains('\n') && self.pol.asks_key(&exe(w), "enter") {
-                self.ask("줄바꿈이 든 글 입력 (Enter로 발송될 수 있음)", w)?;
-                win::activate(w)?;
-            }
-            if text.contains(['\n', '\r']) { self.gate_command(w, text)?; win::activate(w)?; }
+            if text.contains(['\n', '\r']) { self.gate_lines(w, text)?; win::activate(w)?; }
             if self.typed.0 != w { self.typed = (w, String::new()); }
             let pid = win::pid_of(w);
             let chars: Vec<char> = text.chars().collect();
@@ -707,22 +744,20 @@ impl Worker {
         }
         if let Some(combo) = &s.key {
             let keys = input::parse(combo)?;
+            if let Some(r) = self.key_behind(s, combo, &keys) { return r; }
             let (w, name) = self.keyboard(&s.r#in)?;
             let c = combo.to_lowercase();
-            if self.pol.asks_key(&exe(w), &c) { self.ask(&format!("{combo} · {name}"), w)?; }
-            else if matches!(c.as_str(), "enter" | "space") { self.gate(&name, w)?; }
-            let enter = c.ends_with("enter") || matches!(c.as_str(), "ctrl+m" | "ctrl+j");
-            if enter { self.gate_command(w, "")?; }
-            // 포맷 창에서는 Enter나 Alt+S로도 시작된다
-            if (enter || c.starts_with("alt+") && c != "alt+f4") && self.format_window(w, "") { self.ask(&format!("디스크 포맷: {}", win::title(w)), w)?; }
+            self.gate_key(w, combo, &name)?;
             win::activate(w)?;
             win::check_front(win::pid_of(w))?;
             input::press(&keys)?;
-            if enter || matches!(c.as_str(), "esc" | "escape" | "ctrl+c") { self.typed.1.clear(); }
+            if is_enter(&c) || matches!(c.as_str(), "esc" | "escape" | "ctrl+c") { self.typed.1.clear(); }
             return Ok(combo.clone());
         }
         if let Some(spec) = &s.focus {
             let w = self.window(spec)?;
+            self.take_front()?;
+            if let Some(f) = &mut self.front { f.stay = true; }
             win::activate(w)?;
             self.cur = Some(w);
             return Ok(win::title(w));
@@ -757,7 +792,7 @@ impl Worker {
         let mut buf = [0u16; 1024];
         let n = unsafe { SearchPathW(None, &HSTRING::from(what), w!(".exe"), Some(&mut buf), None) } as usize;
         let path = if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { what.to_string() };
-        let before: HashSet<Hwnd> = win::all().into_iter().collect();
+        let (user, before) = (win::foreground(), win::all().into_iter().collect::<HashSet<Hwnd>>());
         std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
         let t = Instant::now();
         while t.elapsed() < Duration::from_secs(6) {
@@ -766,6 +801,8 @@ impl Worker {
             let (procs, front) = (win::processes(), win::foreground());
             let new = win::all().into_iter().filter(|w| !before.contains(w)).find_map(|w| win::info(w, &procs, front));
             if let Some(i) = new {
+                // 새 창이 사용자의 자판을 가로채지 않게 바로 돌려놓는다
+                if self.pol.background && self.front.is_none() && user != i.hwnd && self.in_use() && win::usable(user) { sleep(60); let _ = win::activate(user); }
                 sleep(300);
                 self.cur = Some(i.hwnd);
                 return Ok(format!("{} ({}ms)", self.win_line(&i), t.elapsed().as_millis()));

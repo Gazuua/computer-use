@@ -170,6 +170,61 @@ fn class(w: Hwnd) -> String {
     String::from_utf16_lossy(&b[..n])
 }
 
+/// 글 칸이면 (창 번호, 여러 줄인지). 읽기 전용과 비밀번호 칸은 아니다.
+pub fn edit_box(w: Hwnd) -> Option<(Hwnd, bool)> {
+    let c = class(w).to_lowercase();
+    if !c.contains("edit") && !c.contains("textbox") { return None; }
+    let style = unsafe { GetWindowLongPtrW(h(w), GWL_STYLE) } as i32;
+    if style & (ES_READONLY | ES_PASSWORD) != 0 { return None; }
+    Some((w, style & ES_MULTILINE != 0))
+}
+
+fn ask(w: Hwnd, msg: u32, a: usize, b: isize) -> Result<usize, String> {
+    let mut out = 0;
+    let r = unsafe { SendMessageTimeoutW(h(w), msg, WPARAM(a), LPARAM(b), SMTO_ABORTIFHUNG, 1500, Some(&mut out)) };
+    if r.0 == 0 { Err("앱이 응답하지 않음".into()) } else { Ok(out) }
+}
+
+/// 글 칸에 지금 든 글.
+pub fn text_of(w: Hwnd) -> String {
+    let n = ask(w, WM_GETTEXTLENGTH, 0, 0).unwrap_or(0).min(1 << 20);
+    let mut b = vec![0u16; n + 1];
+    let n = ask(w, WM_GETTEXT, b.len(), b.as_mut_ptr() as isize).unwrap_or(0).min(n);
+    String::from_utf16_lossy(&b[..n])
+}
+
+/// 창을 앞에 두지 않고 글 칸에 한 자 넣는다.
+pub fn send_char(w: Hwnd, c: u16) -> Result<(), String> {
+    ask(w, WM_CHAR, c as usize, 1).map(|_| ())
+}
+
+/// 창을 앞에 두지 않고 글 칸에 키를 보낸다. 대화 상자가 알아듣게 앱의 차례를 거친다.
+pub fn send_key(w: Hwnd, vk: u16) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW};
+    let ext = matches!(vk, 0x21..=0x28 | 0x2D | 0x2E) as isize;
+    let down = 1 | (unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as isize) << 16 | ext << 24;
+    for (msg, l) in [(WM_KEYDOWN, down), (WM_KEYUP, down | 0b11 << 30)] {
+        unsafe { PostMessageW(Some(h(w)), msg, WPARAM(vk as usize), LPARAM(l)) }.map_err(|e| e.message().to_string())?;
+    }
+    Ok(())
+}
+
+/// 최소화된 창을 쓰던 창들 뒤에 펼쳐 둔다. 최소화된 채로는 읽지도 찍지도 못한다.
+pub fn unfold(w: Hwnd) {
+    if own(w) || !unsafe { IsIconic(h(w)) }.as_bool() { return; }
+    unsafe {
+        let _ = ShowWindow(h(w), SW_SHOWNOACTIVATE);
+        let _ = SetWindowPos(h(w), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+    std::thread::sleep(Duration::from_millis(200));
+}
+
+/// 사용자가 전체 화면으로 무언가를 보고 있는지 (영상, 게임, 발표).
+pub fn fullscreen() -> bool {
+    use windows::Win32::UI::Shell::*;
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+}
+
 /// Windows Terminal이나 예전 콘솔 창인지.
 pub fn is_terminal(w: Hwnd) -> bool {
     matches!(class(w).as_str(), "CASCADIA_HOSTING_WINDOW_CLASS" | "ConsoleWindowClass")

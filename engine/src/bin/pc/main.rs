@@ -23,9 +23,10 @@ pc status
 단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
       focus open wait wait_for / 좌표를 쓸 때는 in
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
-    key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 탭을 앞에 두고 진짜 마우스·키보드로
+    key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
-예: pc do '[{\"focus\":\"notepad\"},{\"type\":\"안녕\"},{\"key\":\"ctrl+s\"}]'";
+앱도 뒤에 둔 채 조작함. 못 하는 단계만 사용자의 손이 멎기를 기다려 앞에서 하고 쓰던 창을 돌려놓음
+예: pc do '[{\"type\":\"안녕\",\"into\":\"e3\"},{\"key\":\"ctrl+s\"}]'";
 
 fn fail(m: impl std::fmt::Display) -> ! {
     eprintln!("{m}");

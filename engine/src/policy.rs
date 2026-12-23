@@ -25,7 +25,9 @@ pub struct Policy {
     pub ask_seconds: u64,
     /// 승인 요청이 살아 있는 시간(분). 0이면 제한 없음.
     pub approve_minutes: u64,
-    /// 사용자가 마우스를 움직이면 멈춘다.
+    /// 앱도 창을 앞에 두지 않고 조작한다. 못 하는 단계만 앞에서 하고 끝나면 쓰던 창을 돌려놓는다.
+    pub background: bool,
+    /// 앞에서 진짜 마우스·키보드를 쓰는 동안 사용자가 마우스를 움직이면 멈춘다.
     pub stop_on_mouse: bool,
     /// 긴급 정지. 한 번 더 누르면 풀린다.
     pub stop_key: String,
@@ -50,6 +52,7 @@ impl Default for Policy {
             ask_window: true,
             ask_seconds: 0,
             approve_minutes: 0,
+            background: true,
             stop_on_mouse: true,
             stop_key: "ctrl+alt+f10".into(),
         }

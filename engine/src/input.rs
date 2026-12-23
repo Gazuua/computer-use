@@ -1,11 +1,33 @@
 //! 진짜 마우스·키보드 입력. 부르는 쪽(worker)이 대상 창을 먼저 확인한다.
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::time::Duration;
 use windows::Win32::Foundation::POINT;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// 엔진이 마지막으로 보낸 때와, 사용자가 마지막으로 손댄 때 (Windows가 켜진 뒤로 센 ms)
+static SENT: AtomicU32 = AtomicU32::new(0);
+static USER: AtomicU32 = AtomicU32::new(0);
+
+/// 마지막 입력이 엔진이 보낸 것이 아니면 사용자가 손댄 것이다.
+fn notice_user() -> u32 {
+    let mut l = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    let ok = unsafe { GetLastInputInfo(&mut l) }.as_bool();
+    // 두 시각은 16ms쯤 어긋날 수 있다
+    if ok && l.dwTime.wrapping_sub(SENT.load(SeqCst)) as i32 > 40 || USER.load(SeqCst) == 0 { USER.store(l.dwTime, SeqCst); }
+    USER.load(SeqCst)
+}
+
+/// 사용자가 마우스나 키보드에서 손을 뗀 지 얼마나 됐는지. 엔진이 보낸 입력은 빼고 센다.
+pub fn user_idle() -> Duration {
+    Duration::from_millis(unsafe { GetTickCount() }.wrapping_sub(notice_user()) as u64)
+}
+
 fn send(v: &[INPUT]) -> Result<(), String> {
+    notice_user();
     let n = unsafe { SendInput(v, size_of::<INPUT>() as i32) };
+    SENT.store(unsafe { GetTickCount() }, SeqCst);
     if n as usize == v.len() { Ok(()) } else { Err("Windows가 입력을 막음".into()) }
 }
 

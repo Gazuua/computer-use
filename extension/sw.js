@@ -164,6 +164,8 @@ async function popOut(tab, box, css) {
   return was;
 }
 
+const seenIn = async (windowId) => (await chrome.tabs.query({ windowId, active: true }))[0]?.id;
+
 const ops = {
   pop: ({ tab, box, css }) => popOut(tab, box, css),
 
@@ -275,20 +277,26 @@ const ops = {
     else if (to === 'close') await chrome.tabs.remove(tab);
   },
 
+  /** was = 그 창에서 원래 보이던 탭 */
   async front({ tab }) {
+    const was = await seenIn((await chrome.tabs.get(tab)).windowId);
     const t = await chrome.tabs.update(tab, { active: true });
     const w = await chrome.windows.get(t.windowId);
     await chrome.windows.update(t.windowId, w.state === 'minimized' ? { state: 'normal', focused: true } : { focused: true });
-    return brief(t);
+    return { ...brief(t), was };
   },
+
+  /** 창은 그대로 두고 보이는 탭만 바꾼다 */
+  show: async ({ tab }) => { await chrome.tabs.update(tab, { active: true }).catch(() => {}); },
 
   /** 앞에 온 탭이 정말 보이는지. 스크립트를 못 넣는 페이지는 보인다고 본다 */
   awake: ({ tab, ms }) => page(tab, null, 'awake', [ms]).catch(() => true),
 
   async shot({ tab, max }) {
-    const t = await chrome.tabs.get(tab);
+    const t = await chrome.tabs.get(tab), was = await seenIn(t.windowId);
     if (!t.active) { await chrome.tabs.update(tab, { active: true }); await sleep(250); }
-    const url = await chrome.tabs.captureVisibleTab(t.windowId, { format: 'png' });
+    // 보이는 탭만 찍을 수 있다. 찍고 나면 보던 탭으로 되돌린다
+    const url = await chrome.tabs.captureVisibleTab(t.windowId, { format: 'png' }).finally(() => { if (!t.active && was) return chrome.tabs.update(was, { active: true }).catch(() => {}); });
     const img = await createImageBitmap(await (await fetch(url)).blob());
     const k = Math.min(1, max / Math.max(img.width, img.height));
     const c = new OffscreenCanvas(Math.max(1, Math.round(img.width * k)), Math.max(1, Math.round(img.height * k)));

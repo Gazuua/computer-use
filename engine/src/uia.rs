@@ -208,6 +208,26 @@ impl Uia {
         }
     }
 
+    /// 마우스 없이 굴린다. 요소나 그 바깥에 굴릴 수 있는 것이 없으면 None. 굴린 뒤의 위치(%)를 돌려준다.
+    pub fn scroll(&self, e: &El, notches: i32) -> Option<f64> {
+        unsafe {
+            let mut cur = e.el.clone();
+            for _ in 0..16 {
+                if let Ok(p) = cur.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) && p.CurrentVerticallyScrollable().is_ok_and(|b| b.as_bool()) {
+                    let was = p.CurrentVerticalScrollPercent().ok()?;
+                    let step = if notches > 0 { ScrollAmount_SmallIncrement } else { ScrollAmount_SmallDecrement };
+                    // 휠 한 칸은 세 줄이다
+                    for _ in 0..notches.abs() * 3 { if p.Scroll(ScrollAmount_NoAmount, step).is_err() { break; } }
+                    let now = p.CurrentVerticalScrollPercent().ok()?;
+                    let end = if notches > 0 { was >= 99.5 } else { was <= 0.5 };
+                    return (now != was || end).then_some(now);
+                }
+                cur = self.walker.GetParentElement(&cur).ok()?;
+            }
+        }
+        None
+    }
+
     /// 글을 넣는 칸에 있는지만 본다.
     pub fn focus(&self) -> Focus {
         unsafe {
@@ -344,6 +364,14 @@ impl El {
                 let open = p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded);
                 return done(if open { p.Collapse() } else { p.Expand() }, if open { "접음" } else { "펼침" });
             }
+            // 예전 방식의 접근성만 갖춘 앱. 두 번 눌러야 하는 것은 한 번 누르기와 다르다
+            if !matches!(self.kind_name(), "edit" | "doc" | "text" | "group" | "image" | "window")
+                && let Ok(p) = self.el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                && let Ok(what) = p.CurrentDefaultAction()
+            {
+                let what = what.display().to_string().to_lowercase();
+                if !what.is_empty() && !what.contains("두 번") && !what.contains("double") { return done(p.DoDefaultAction(), "누름"); }
+            }
         }
         None
     }
@@ -355,6 +383,16 @@ impl El {
             if p.CurrentIsReadOnly().is_ok_and(|b| b.as_bool()) { return Err("읽기 전용 칸".into()); }
             p.SetValue(&BSTR::from(text)).map_err(msg)
         }
+    }
+
+    /// 값을 통째로 넣을 수 있는 칸인지.
+    pub fn can_set(&self) -> bool {
+        unsafe { self.el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).is_ok_and(|p| p.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool())) }
+    }
+
+    /// 이 요소가 따로 가진 창 번호.
+    pub fn native(&self) -> Option<Hwnd> {
+        unsafe { self.el.CurrentNativeWindowHandle() }.ok().map(|w| w.0 as Hwnd).filter(|w| *w != 0)
     }
 
     /// 칸에 지금 들어 있는 글 전체.
