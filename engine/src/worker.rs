@@ -739,6 +739,7 @@ impl Worker {
 
     fn step(&mut self, s: &Step) -> R<String> {
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
+        if s.r#as.is_some() { return Err("as는 폰에서만 씀".into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
             let Some(t) = t else { continue };

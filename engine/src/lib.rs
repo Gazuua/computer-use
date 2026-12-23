@@ -1,6 +1,7 @@
 pub mod chrome;
 pub mod desk;
 pub mod droid;
+pub mod eye;
 pub mod hand;
 pub mod input;
 pub mod lane;

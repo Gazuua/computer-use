@@ -1,0 +1,24 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><!-- 요소를 알려 주지 않는 앱의 화면. 모두 지어낸 값이다. node tools/pics/draw.mjs -->
+<style>
+*{box-sizing:border-box}body{margin:0;width:360px;height:772px;background:#dfe7f3;font:15px "Malgun Gothic",sans-serif;color:#20242b;position:relative;overflow:hidden}
+.c{background:#fff;border-radius:20px;margin:0 18px 12px;padding:18px}.r{display:flex;justify-content:space-between;align-items:center}
+.b{background:#eef1f6;border-radius:8px;height:42px;flex:1;display:flex;align-items:center;justify-content:center;color:#0a1ea8;font-size:14px}
+.go{background:#1428c8;color:#fff;border-radius:12px;height:52px;display:flex;align-items:center;justify-content:center;font-weight:700;position:absolute;left:18px;right:18px;bottom:30px}
+h1{font-size:20px;margin:0}b{font-size:21px}small{color:#5b6472;font-size:13px}.t{position:absolute;bottom:0;left:0;right:0;height:64px;background:#fff;display:flex;justify-content:space-around;align-items:center;font-size:11px;text-align:center}
+.t svg,.i svg{display:block;margin:0 auto 4px}.pad{position:absolute;bottom:20px;left:0;right:0;display:grid;grid-template-columns:repeat(3,1fr);font-size:24px;text-align:center;line-height:64px}
+</style><body><script>
+const svg = (d, c = '#5b6472', s = 22) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2">${d}</svg>`;
+const bell = svg('<path d="M6 17V10a6 6 0 0 1 12 0v7l2 2H4zM10 21h4"/>', '#20242b', 24), dots = svg('<circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/>');
+const head = (t) => `<div class="r" style="padding:22px 20px 16px"><h1>${t}</h1>${bell}</div>`;
+const row = (a, b) => `<div class="r" style="padding:12px 0;border-top:1px solid #e6e9ef"><small>${a}</small><span>${b}</span></div>`;
+const tabs = `<div class="t">${[['홈', '<path d="M3 11 12 4l9 7v9H3z"/>'], ['상품', '<path d="M5 8h14v12H5zM9 8a3 3 0 0 1 6 0"/>'], ['혜택', '<path d="M4 9h16v11H4zM12 9v11M8 5l4 4 4-4"/>'], ['전체', '<path d="M4 7h16M4 12h16M4 17h16"/>']].map(([n, d]) => `<div>${svg(d)}${n}</div>`).join('')}</div>`;
+const pages = {
+  home: head('홈') + `<div class="c r"><span>모으기 이자</span><small style="color:#1a7fe0">1,204원 받기</small></div>
+    <div class="c"><div class="r"><small style="color:#20242b">주거래계좌 000-123-456789</small>${dots}</div><b>512,340원</b><div class="r" style="gap:8px;margin-top:20px"><div class="b">가져오기</div><div class="b">이체하기</div></div></div>
+    <div class="c"><div class="r"><small>12월 쓴 돈</small><span>98,700원</span></div></div><div class="c"><h1 style="font-size:17px">내 자산</h1></div>` + tabs,
+  send: head('이체') + `<div class="c">${row('받는 분', '김철수')}${row('입금계좌', '시험은행 111-22-333333')}${row('이체금액', '50,000원')}${row('수수료', '500원')}</div><div class="go">이체하기</div>`,
+  all: head('전체') + `<div class="c">${row('입출금 내역', '최근 3개월')}${row('인증 · 보안', '')}${row('고객센터', '')}</div>` + tabs,
+  pin: head('비밀번호 입력') + `<div class="c">계좌 비밀번호 네 자리를 눌러 주세요</div><div class="pad">${[4, 9, 0, 7, 1, 5, 8, 3, 6, '', 2, '←'].map((n) => `<div>${n}</div>`).join('')}</div>`,
+};
+document.body.innerHTML = pages[location.hash.slice(1)] || '';
+</script>

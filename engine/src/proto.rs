@@ -106,6 +106,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub unless: Option<Lines>,
     /// close와 함께: 이번에 새로 뜬 것일 때만
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub new: bool,
+    /// 글자가 안 읽히는 화면에서 그 자리의 모양에 붙일 이름. 다음부터 그 이름으로 보인다
+    #[serde(skip_serializing_if = "Option::is_none")] pub r#as: Option<String>,
 }
 
 impl Step {

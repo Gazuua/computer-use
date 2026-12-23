@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Phone, poster } from './fake-phone.mjs';
 
-const bin = path.resolve(import.meta.dirname, '../engine/target/release');
+const bin = path.resolve(import.meta.dirname, '../engine/target/release'), pics = path.join(import.meta.dirname, 'pics');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-droid-'));
 const PIPE = '\\\\.\\pipe\\pc-engine-droid', PORT = 7943, HOST = `test.invalid:${PORT}`, LOGIN = 'me@test.invalid';
 const env = { ...process.env, PC_PIPE: PIPE, LOCALAPPDATA: tmp, PC_SAVED: path.join(tmp, 'saved'), PC_COMMANDS: path.join(tmp, 'commands') };
@@ -33,11 +33,14 @@ const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 0xff, 0xd9]);
 const world = {
   slow: 0, // 폰이 답하는 데 걸리는 시간
   at: 'home', log: [], text: { 10: '' }, focus: 0, paid: 0, locked: false, price: '총 결제금액 12,000원', rows: ['우유 1L', '식빵'], next: 100,
-  plain: false, off: 0, pushed: [],
+  plain: false, off: 0, pushed: [], shots: 0, sent: 0, black: false, tapped: '',
   stuck: false, // 밀었다고 답하고 그대로인 앱
   nest: false, // 바깥 틀은 제목만 접고 목록은 안쪽에 있는 앱
   row(n, name, price) { return [{ i: n, p: 1, c: 'LinearLayout', b: [0, 300 + n * 10, 1000, 380 + n * 10], f: this.plain ? 'c' : 'ci' }, { i: n + 1, p: -1, c: 'TextView', t: name, b: [0, 300 + n * 10, 900, 330 + n * 10], f: '' }, { i: n + 2, p: -1, c: 'TextView', t: price, b: [0, 340 + n * 10, 900, 370 + n * 10], f: '' }]; },
+  bank: '', // 요소를 알려 주지 않는 앱: tools/pics 의 그림만 보인다
+  hits: { home: [[590, 677, 906, 803, 'send'], [952, 80, 1016, 139, 'bell'], [870, 2130, 1030, 2290, 'all']], send: [[54, 2070, 1026, 2226, 'paid']], all: [[952, 80, 1016, 139, 'bell'], [40, 2130, 230, 2290, 'home']], pin: [[60, 1500, 1000, 2250, 'digit'], [952, 80, 1016, 139, 'bell']] },
   nodes() {
+    if (this.bank) return [{ i: 1, c: 'View', b: [0, 0, 1080, 2316], f: 'c' }];
     const edit = (i, h, y, f = '') => ({ i, p: 0, c: 'EditText', h, t: f.includes('P') ? undefined : this.text[i] || undefined, b: [0, y, 1000, y + 80], f: 'cE' + f + (this.focus === i ? 'f' : '') });
     const btn = (i, t, y, f = '') => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' + f });
     const box = { i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' };
@@ -57,6 +60,17 @@ const world = {
   run(j) {
     this.log.push(j.op);
     const pkg = this.at === 'home' ? 'com.home.test' : this.at === 'approve' ? 'io.github.gazuua.pcapprove' : 'com.shop.test';
+    if (this.bank) {
+      if (j.op === 'state') return { pkg: 'com.bank.test', app: '시험은행', locked: false };
+      if (j.op === 'tree') return { w: 1080, h: 2316, pkg: 'com.bank.test', app: '시험은행', title: '', nodes: this.nodes() };
+      if (j.op === 'shot') { if (++this.shots % 3 === 0) throw new Error('화면을 찍지 못함 (3)'); return { value: { w: 1080, h: 2316, scale: 1, black: this.black }, blob: fs.readFileSync(path.join(pics, this.bank + '.jpg')) }; }
+      if (j.op === 'touch') {
+        const [x, y] = j.path[0], hit = this.hits[this.bank].find((b) => x >= b[0] && y >= b[1] && x < b[2] && y < b[3])?.[4];
+        this.tapped = hit || `${x},${y}`;
+        if (this.hits[hit]) this.bank = hit; else if (hit === 'paid') this.sent++;
+        return null;
+      }
+    }
     if (j.op === 'state') return { pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', locked: this.locked };
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
     if (j.op === 'tree') return this.at === 'approve' ? { w: 1000, h: 2000, pkg, hidden: true } : { w: 1000, h: 2000, pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', title: '', nodes: this.nodes() };
@@ -265,6 +279,48 @@ try {
   for (let i = 0; i < 50 && !mo.includes('\n'); i++) await sleep(100);
   m.kill();
   check('MCP로 찍으면 JPEG', mo.includes('image/jpeg') && mo.includes(JPG.toString('base64')), mo.slice(0, 300));
+
+  // 요소를 알려 주지 않는 앱: 사진에서 읽는다
+  {
+  let o;
+  world.bank = 'home';
+  const did = async (...steps) => { world.tapped = ''; return (await pc('do', JSON.stringify(steps.map((x) => ({ in: 'phone', ...x }))))).out; };
+  const poke = async (x) => did({ click: x });
+  o = (await pc('look', 'phone')).out;
+  check('사진에서 글과 아이콘을 읽음', o.includes('[사진에서 읽음]') && o.includes('text "가져오기"') && o.includes('text "512,340원"') && o.includes('image [이름 없음: 가로 90% 세로 5%]'), o);
+  const again = (await pc('look', 'phone')).out;
+  check('다시 봐도 같은 번호', again === o, again);
+  o = await poke('text "이체하기"');
+  const jump = o.match(/\[(\w{4})\]/)?.[1];
+  check('잘못 읽히는 「이체하기」도 바른 이름으로 승인을 물음', !!jump && o.includes('이체하기') && o.includes('사진에서 읽음') && !world.tapped, o);
+  await pc('shot', 'phone', path.join(tmp, 'b.jpg'));
+  o = await poke([620, 780]);
+  check('좌표로 단추의 빈 곳을 눌러도 승인을 물음', o.includes('승인 필요') && !world.tapped, o);
+  o = await poke([330, 690]);
+  check('옆 단추는 그냥 눌림', !o.includes('승인 필요') && world.tapped === '330,690', o);
+  o = await did({ click: [984, 110], as: '알림' });
+  check('이름 없는 아이콘을 누르며 이름을 붙임', world.tapped === 'bell' && o.includes('image "알림"'), o);
+  o = await did({ click: 'text "전체"' }, { click: 'image "알림"' });
+  check('다른 화면에서도 그 이름으로 찾음', world.bank === 'all' && world.tapped === 'bell', o);
+  o = await did({ hover: 'image "알림"', as: '종' });
+  check('누르지 않고 이름만 바꿈', !world.tapped && o.includes('image "종"') && !o.includes('image "알림"'), o);
+  world.bank = 'pin';
+  o = await poke('text "7"');
+  const o2 = await poke([720, 1970]);
+  check('비밀번호 자판은 누르지 않음', o.includes('직접 눌러야') && o2.includes('직접 눌러야') && !world.tapped, o + o2);
+  world.bank = 'send';
+  o = await poke('text "이체하기"');
+  const pay = o.match(/\[(\w{4})\]/)?.[1];
+  check('이체 승인에 받는 사람과 금액이 나옴', o.includes('김철수') && o.includes('50,000원') && o.includes('500원') && world.sent === 0, o);
+  o = (await pc('approve', pay, '응')).out;
+  check('승인하면 한 번만 눌림', world.sent === 1 && world.tapped === 'paid', o);
+  world.black = true;
+  o = (await pc('look', 'phone')).out;
+  check('찍기를 막은 앱은 까닭을 알리고 누르지 않음', o.includes('찍기를 막음') && (await poke([540, 2150])).includes('볼 수 없음') && world.sent === 1, o);
+  world.bank = '';
+  check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
+  check('PC에서는 as를 안 받음', (await go({ hover: 'e1', as: 'a', in: 'w1' })).out.includes('폰에서만'));
+  }
   back.stop();
 } finally {
   for (const k of kids) k.kill();
