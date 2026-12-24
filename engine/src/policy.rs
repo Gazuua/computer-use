@@ -84,6 +84,22 @@ pub fn wipes_disk(line: &str) -> Option<String> {
     })
 }
 
+/// 사용자가 직접 넣어야 하는 칸. 크롬 확장(page.js)의 `secret`과 같은 말이다.
+pub fn is_secret(label: &str) -> bool {
+    let t: String = label.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+    SECRET.iter().any(|w| t.contains(w)) || label.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| SECRET_WORD.contains(&w))
+}
+
+const SECRET: [&str; 10] = ["카드번호", "주민번호", "주민등록번호", "여권번호", "외국인등록", "인증번호", "보안카드", "비밀번호", "password", "passwd"];
+const SECRET_WORD: [&str; 4] = ["cvc", "cvv", "otp", "pin"];
+
+/// 이름이 여럿이면(보이는 글, 읽어 주는 이름, 안에 든 글) 가장 엄한 쪽을 따른다. 승인이 필요하면 그 이름.
+pub fn strictest(names: &[String], gate: impl Fn(&str) -> Gate) -> Result<Option<&String>, String> {
+    let gates: Vec<Gate> = names.iter().map(|n| gate(n)).collect();
+    if let Some(i) = gates.iter().position(|g| *g == Gate::UserOnly) { return Err(format!("\"{}\"은(는) 사용자가 직접 눌러야 함", names[i])); }
+    Ok(gates.iter().position(|g| *g == Gate::Ask).map(|i| &names[i]))
+}
+
 /// 웹에서 누르면 어디로 가는지. `Here`는 이 자리에서 바로 일어나는 것.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum To { Here, Link, Cart }
@@ -213,6 +229,25 @@ mod tests {
             "", "format", "cargo fmt", "npm run format", "prettier --format json d:/a.json", "Get-Date -Format d", "git log --format=%H", "git clean -fd", "clean", "diskpart",
             "Get-Process | Format-Table", "help format d:", "Get-Help Format-Volume", "rm -rf build", "Remove-Item d:\\tmp -Recurse", "dd if=/dev/zero of=a.img", "dd if=a of=/dev/null",
         ] { assert_eq!(wipes_disk(l), None, "{l}"); }
+    }
+
+    #[test]
+    fn strictest_name_wins() {
+        let (p, v) = (Policy::default(), |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let f = |l: &[&str]| strictest(&v(l), |n| p.gate(n)).map(|n| n.cloned());
+        assert_eq!(f(&["닫기", "바로 결제하기"]), Ok(Some("바로 결제하기".into())));
+        assert_eq!(f(&["닫기", "확인"]), Ok(None));
+        assert!(f(&["결제하기", "현금매수"]).is_err());
+    }
+
+    #[test]
+    fn secret_fields() {
+        for t in ["비밀 번호", "OTP", "카드번호 16자리", "cvc", "txt_pin", "새 Password"] { assert!(is_secret(t), "{t}"); }
+        for t in ["검색", "opinion", "shopping", "메모", "Pinterest"] { assert!(!is_secret(t), "{t}"); }
+        // 크롬 확장도 같은 칸을 막는다
+        let js = include_str!("../../extension/page.js");
+        let line: String = js.lines().find(|l| l.contains("return /카드")).unwrap().replace("\\s*", "").replace("(등록)?", "");
+        for w in SECRET.iter().chain(&SECRET_WORD) { assert!(line.contains(w) || *w == "주민등록번호", "{w}"); }
     }
 
     #[test]

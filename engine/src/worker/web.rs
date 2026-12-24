@@ -1,7 +1,6 @@
 //! 크롬 탭. 읽고 누르는 일은 확장(extension/)이 하고, 무엇을 승인받을지는 여기서 정한다.
 use super::*;
 use crate::pick::Seen;
-use crate::policy::To;
 use serde_json::{Value, json};
 
 /// 페이지가 바뀌었을 때 보여 줄 줄 수
@@ -25,7 +24,7 @@ pub(super) struct Web {
 pub(super) struct Mine {
     /// 지금 다루는 탭. 창을 다루기 시작하면 비운다
     pub cur: Option<u32>,
-    seen: HashMap<u32, HashMap<u32, String>>,
+    seen: HashMap<u32, Vec<(u32, String)>>,
     /// 마지막으로 본 문서. 달라졌으면 페이지가 바뀐 것
     doc: HashMap<u32, String>,
     scale: HashMap<u32, f64>,
@@ -182,11 +181,12 @@ impl Worker {
         };
         let p = match self.web_read(now, false) { Ok(p) => p, Err(e) => { out.push(format!("t{now}: {e}")); return out } };
         let moved = self.me.web.doc.get(&now) != Some(&p.doc);
-        let old = self.me.web.seen.get(&now).cloned().unwrap_or_default();
+        let was = self.me.web.seen.get(&now).cloned().unwrap_or_default();
+        let old: HashMap<u32, &String> = was.iter().map(|(n, l)| (*n, l)).collect();
         self.web_keep(&p);
         if moved {
             // 머리글과 메뉴는 페이지마다 같다. 앞 페이지에 있던 줄은 줄인다
-            let had: HashSet<&String> = old.values().collect();
+            let had: HashSet<&String> = old.values().copied().collect();
             let all = p.els.len();
             let mut p = p;
             p.els.retain(|(_, e)| !had.contains(&e.line));
@@ -196,13 +196,20 @@ impl Worker {
             return out;
         }
         let mut lines: Vec<String> = p.els.iter().filter_map(|(n, e)| match old.get(n) {
-            Some(o) if *o == e.line => None,
+            Some(o) if **o == e.line => None,
             Some(_) => Some(format!("~ e{n} {}", e.line)),
             None => Some(format!("+ e{n} {}", e.line)),
         }).collect();
         let kept: HashSet<u32> = p.els.iter().map(|(n, _)| *n).collect();
         let gone = old.keys().filter(|n| !kept.contains(n)).count();
         if gone > 0 { lines.push(format!("- 사라진 요소 {gone}개")); }
+        // 정렬을 바꾸면 내용은 그대로고 차례만 달라진다
+        let order: Vec<&(u32, WebEl)> = p.els.iter().filter(|(n, _)| old.contains_key(n)).collect();
+        let first = was.iter().filter(|(n, _)| kept.contains(n)).zip(&order).position(|(a, b)| a.0 != b.0);
+        if let Some(i) = first {
+            lines.push("차례가 바뀜. 바뀐 곳부터:".into());
+            lines.extend(order[i..].iter().take(20).map(|(n, e)| format!("  e{n} {}", e.line)));
+        }
         if lines.is_empty() { out.push(if ok { "화면 변화 없음. 눌렀는데 그대로면 \"mouse\":true로" } else { "화면 변화 없음" }.into()); }
         let more = lines.len().saturating_sub(DIFF_LINES);
         out.extend(lines.into_iter().take(DIFF_LINES));
@@ -316,7 +323,7 @@ impl Worker {
     /// 요소 번호를 다시 찾을 수 있는 줄로.
     pub(super) fn web_line_of(&mut self, n: u32) -> Option<(String, u32)> {
         let tab = self.web.els.get(&n)?.tab;
-        let had: Vec<(u32, WebEl)> = self.me.web.seen.get(&tab)?.keys().filter_map(|k| Some((*k, self.web.els.get(k)?.clone()))).collect();
+        let had: Vec<(u32, WebEl)> = self.me.web.seen.get(&tab)?.iter().filter_map(|(k, _)| Some((*k, self.web.els.get(k)?.clone()))).collect();
         let line = Pick::of(&seen(&had), had.iter().position(|(k, _)| *k == n)?);
         if !Pick::parse(&line).is_some_and(|p| p.counted()) { return Some((line, tab)); }
         // 같은 것이 여럿이면 몇째인지는 다시 읽어야 안다
@@ -386,11 +393,12 @@ impl Worker {
             if t.is_none() { continue; }
             let e = el("누르기")?;
             let p = self.act(&e, "probe", json!([e.id]))?;
-            let names: Vec<String> = p["names"].as_array().into_iter().flatten().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+            let names = strings(&p["names"]);
             if !right { self.web_gate(&names, tab, match p["to"].as_str() { Some("cart") => To::Cart, Some("link") => To::Link, _ => To::Here })?; }
             let name = names.first().cloned().unwrap_or_default();
             if s.mouse || right {
                 let (w, x, y) = self.web_spot(&e)?;
+                if self.act(&e, "probe", json!([e.id]))?["names"] != p["names"] { return Err("누르기 직전에 이름이 바뀜. look을 다시 하세요".into()); }
                 self.point(w, x, y)?;
                 input::click(right, times)?;
                 return Ok(format!("\"{}\" 마우스 클릭", squeeze(&name, 60)));
@@ -405,6 +413,9 @@ impl Worker {
         }
         if s.drag.is_some() {
             let from = el("끌기")?;
+            // 밀어서 결제하는 단추도 있고, 제자리에서 끌면 누르는 것과 같다
+            let p = self.act(&from, "probe", json!([from.id]))?;
+            self.web_gate(&strings(&p["names"]), tab, To::Here)?;
             let to = match &s.to { Some(Target::Ref(r)) => self.web_on(r, Some(tab))?, _ => None };
             let Some(On::El(to)) = to else { return Err("drag의 to에는 같은 탭의 요소 번호가 필요함".into()) };
             // 놓을 곳을 먼저 화면에 들이고, 끌 것의 자리는 마지막에 잰다
@@ -451,13 +462,13 @@ impl Worker {
                 return Ok(match nav { "back" => "뒤로", "forward" => "앞으로", "reload" => "새로 고침", _ => "탭 닫음" }.into());
             }
             let at = self.web_active(tab)?;
-            if at.as_ref().is_some_and(|(e, _)| e.secret) { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
+            if at.as_ref().is_some_and(|(e, _)| e.secret) { return Err(OWN.into()); }
             if self.pol.asks_key("chrome", &c) { self.web_ask(combo, tab)?; }
-            else if matches!(c.as_str(), "enter" | "space") && let Some((_, names)) = &at { self.web_gate(names, tab, To::Here)?; }
+            else if presses(&c) && let Some((_, names)) = &at { self.web_gate(names, tab, To::Here)?; }
             if s.mouse {
                 let keys = input::parse(combo)?;
                 let w = self.web_front(tab)?;
-                win::check_front(win::pid_of(w))?;
+                win::check_front(w)?;
                 input::press(&keys)?;
                 return Ok(combo.clone());
             }
@@ -505,24 +516,19 @@ impl Worker {
     fn web_active(&mut self, tab: u32) -> R<Option<(WebEl, Vec<String>)>> {
         let v = self.chrome("active", json!({ "tab": self.id(tab)? }))?;
         let Some(doc) = v["doc"].as_str() else { return Ok(None) };
-        let names = v["names"].as_array().into_iter().flatten().map(|n| n.as_str().unwrap_or("").to_string()).collect();
+        let names = strings(&v["names"]);
         let e = WebEl { tab, doc: doc.into(), id: v["i"].as_u64().unwrap_or(0), line: String::new(), name: String::new(), value: String::new(), secret: v["secret"] == true, side: 0 };
         Ok(Some((e, names)))
     }
 
-    /// 이름이 여럿이면(보이는 글, 읽어 주는 이름 등) 가장 엄한 쪽을 따른다.
     fn web_gate(&mut self, names: &[String], tab: u32, to: To) -> R<()> {
-        let gates: Vec<Gate> = names.iter().map(|n| self.pol.gate_within(n, 60, to)).collect();
-        if let Some(i) = gates.iter().position(|g| *g == Gate::UserOnly) { return Err(format!("\"{}\"은(는) 사용자가 직접 눌러야 함", names[i])); }
-        match gates.iter().position(|g| *g == Gate::Ask) { Some(i) => self.web_ask(&names[i].clone(), tab), None => Ok(()) }
+        match strictest(names, |n| self.pol.gate_within(n, 60, to))? { Some(n) => self.web_ask(n, tab), None => Ok(()) }
     }
 
     fn web_ask(&mut self, what: &str, tab: u32) -> R<()> {
         // 무엇을 승인받는지 읽지 못하면 묻지도 않는다
         let p = self.web_read(tab, false)?;
-        let lines: Vec<String> = p.els.iter().filter(|(_, e)| !e.secret && (!e.line.starts_with("button") || is_money(&e.name)))
-            .map(|(_, e)| if e.value.is_empty() || e.value == e.name { e.name.clone() } else { format!("{}: {}", e.name, e.value) })
-            .map(|l| squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty()).collect();
+        let lines: Vec<String> = p.els.iter().filter(|(_, e)| !e.secret).filter_map(|(_, e)| consent::told(e.line.starts_with("button"), &e.name, &e.value)).collect();
         self.consent(Consent { what: what.into(), place: format!("chrome · {} · {}", squeeze(&p.tab.title, 60), p.tab.host), facts: facts(&lines) })
     }
 
@@ -557,6 +563,8 @@ impl Worker {
         Ok((w, r.left + (f("x") * dpr) as i32, r.top + (f("y") * dpr) as i32))
     }
 }
+
+fn strings(v: &Value) -> Vec<String> { v.as_array().into_iter().flatten().map(|n| n.as_str().unwrap_or("").to_string()).collect() }
 
 fn seen(els: &[(u32, WebEl)]) -> Vec<Seen<'_>> {
     els.iter().map(|(_, e)| Seen { kind: e.line.split(' ').next().unwrap_or(""), name: &e.name, value: &e.value, line: &e.line }).collect()

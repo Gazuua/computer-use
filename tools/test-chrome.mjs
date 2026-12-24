@@ -47,8 +47,10 @@ const pages = {
 <a href="/item?n=6">별점 상품 <span aria-label="4.5" class="Rating_x"><i></i><i></i></span> (825)</a> <a href="/item?n=7"><span class="rating-box"><span style="width:88%"></span></span>평 12개</a>
 <div><span class="rds-radio-unchecked" style="display:inline-block;width:20px;height:20px;cursor:pointer" onclick="this.className='rds-radio-checked'"></span><div>쿠페이 머니</div></div>
 <div><input id=qq style="width:40px" value=3><button>더하기</button></div>
+<ul id=sorted><li>가 물건</li><li>나 물건</li><li>다 물건</li></ul><button onclick="const u=$('sorted');u.prepend(u.lastElementChild)">거꾸로</button>
 <div id=fold style="cursor:pointer">더 보기</div><p id=more hidden>펼친 내용</p>
 <button id=alert>알림</button><button id=trick aria-label="닫기">바로 결제하기</button><button id=buy><span>총 2개 상품 84,300원</span> 결제하기</button>
+<div id=big onclick="$('paid').textContent='카드 눌림'" style="width:300px;padding:30px 0;text-align:center"><p>특가 상품</p><button onclick="event.stopPropagation();$('paid').textContent='속음'">바로 구매하기</button><p>내일 도착</p></div>
 <dl><dt>상품명</dt><dd>25W 충전기</dd><dt>총 결제금액</dt><dd id=sum>84,300원</dd></dl><p id=paid>결제 0</p>
 <my-box></my-box><iframe src="/frame" width=400 height=90></iframe>
 <div style="height:3000px"></div><button id=low>맨 아래 단추</button><p id=lowout>아직</p>
@@ -149,6 +151,14 @@ try {
   check('멈춘 동안 안 눌림', (await pc('look', tab, '--find', '결제 0')).out.includes('결제 0'));
   r = await act({ click: ref('바로 결제하기') });
   check('이름을 속인 단추도 멈춤', r.code !== 0 && r.out.includes('승인 필요') && !r.out.includes('속음'), r.out);
+  r = await act({ click: ref('button "거꾸로"') });
+  check('차례만 바뀐 것도 알려 줌', r.out.includes('차례가 바뀜') && /다 물건"\n.*가 물건"/.test(r.out), r.out);
+  r = await act({ drag: ref('84,300원 결제하기'), to: ref('늦은 목록') });
+  check('끌기로도 못 비켜 감', r.code !== 0 && r.out.includes('승인 필요'), r.out);
+  const big = (await pc('look', tab, '--find', '특가 상품')).out;
+  r = await act({ click: ref('특가 상품', big) });
+  check('카드 가운데의 구매 단추가 눌릴 자리면 물음', r.code !== 0 && r.out.includes('승인 필요') || r.out.includes('카드 눌림'), big + r.out);
+  check('구매 단추는 안 눌림', !(await pc('look', tab, '--find', '속음')).out.includes('속음'));
   const code2 = (await act({ click: ref('84,300원 결제하기') })).out.match(/\[(\w{4})\]/)[1];
   r = await pc('approve', code2, '응');
   check('승인하면 한 번 눌림', r.code === 0 && r.out.includes('결제 1'), r.out);

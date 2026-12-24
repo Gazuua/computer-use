@@ -35,7 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&(m.len() as u32).to_le_bytes())?;
         out.write_all(m)?;
         out.flush()?;
-        let mut answer = rx.recv()?;
+        // 엔진은 40초면 포기한다. 답이 영영 안 오면 끝내야 확장이 다시 붙는다
+        let mut answer = rx.recv_timeout(std::time::Duration::from_secs(60))?;
         answer.push(b'\n');
         pipe.write_all(&answer)?;
     }

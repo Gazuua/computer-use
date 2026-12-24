@@ -144,6 +144,6 @@ function draw() {
 window.pcChanged = () => { draw(); if (tab === 'data') Data.load(); };
 window.pcToast = (t) => { busy = ''; toast(t); draw(); };
 window.pcAsk = () => { Data.leave(); tab = 'ask'; draw(); };
-window.pcBack = () => { if (Hand.back() || (tab === 'data' && Data.back())) return true; if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
+window.pcBack = () => { if (Hand.live()) return Hand.back(); if ( (tab === 'data' && Data.back())) return true; if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
 setInterval(() => { for (const t of document.querySelectorAll('[data-until]')) { t.textContent = left(+t.dataset.until); if (+t.dataset.until <= Date.now()) draw(); } }, 1000);
 draw();

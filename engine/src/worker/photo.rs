@@ -1,5 +1,5 @@
 //! 요소를 알려 주지 않는 창과 폰 화면을 사진에서 읽어 조작하기. 폰과 PC가 함께 쓰는 것이 앞에, PC의 창이 뒤에 있다.
-use super::droid::{Item, any, is_secret, one, says, seen};
+use super::droid::{Item, any, one, says, seen};
 use super::*;
 use crate::eye::{self, Names, Pic};
 
@@ -70,10 +70,12 @@ pub(super) fn under(items: &[Item], edge: Option<[i32; 4]>, el: Option<Item>, (x
     Ok(Item { name: names.first().cloned().unwrap_or_default(), names, ..el.unwrap_or(Item { photo: true, at: [x, y, x, y], ..Item::default() }) })
 }
 
-/// 새로 읽은 것에서 아까 그것. 같은 이름이 여럿이면 그 자리에 그대로 있을 때만.
+/// 새로 읽은 것에서 아까 그것. 똑같은 이름이 여럿이면 그 자리에 그대로 있을 때만. 똑같은 것이 없으면 그 자리에서 조금 다르게 읽힌 것.
 pub(super) fn again(e: &Item, els: &[(u32, Item)], by: i32) -> Option<Item> {
-    let same: Vec<&Item> = els.iter().map(|(_, x)| x).filter(|x| x.photo && x.kind == e.kind && (x.name == e.name || eye::alike(&x.name, &e.name))).collect();
+    let like = |f: &dyn Fn(&Item) -> bool| els.iter().map(|(_, x)| x).filter(|x| x.photo && x.kind == e.kind && f(x)).collect::<Vec<_>>();
+    let same = like(&|x| x.name == e.name);
     match same[..] { [one] if !e.twin || near(one, e, by) => return Some(one.clone()), _ => {} }
+    let same = if same.is_empty() { like(&|x| x.names.iter().any(|t| super::droid::same_word(t, &e.name))) } else { same };
     match same.into_iter().filter(|x| near(x, e, by)).collect::<Vec<_>>()[..] { [one] => Some(one.clone()), _ => None }
 }
 
@@ -155,13 +157,13 @@ impl Worker {
     }
 
     /// 누르기 직전에 다시 읽어, 요소를 알려 주지 않는 창이면 그 자리에 무엇이 있는지. 읽히는 창이면 그 이름만.
-    pub(super) fn photo_under(&mut self, spot: &mut Spot) -> R<Result<Item, String>> {
-        let (w, el) = match spot { Spot::El(_) => return Ok(Err(self.name_at(spot))), Spot::At(w, ..) => (*w, None), Spot::Pic(w, e) => (*w, Some((**e).clone())) };
-        let main = if win::title(w).is_empty() { self.me.cur.unwrap_or(w) } else { w };
+    pub(super) fn photo_under(&mut self, spot: &mut Spot) -> R<Result<Item, Told>> {
+        let (w, el) = match spot { Spot::El(e) => return Ok(Err(self.uia()?.told(e)?)), Spot::At(w, ..) => (*w, None), Spot::Pic(w, e) => (*w, Some((**e).clone())) };
+        let main = self.main_of(w);
         let t = Instant::now();
         loop {
             let v = self.view(main, false)?;
-            let items = match v.pics { None if el.is_some() => return Err(LOST.into()), None => { let (_, x, y) = self.locate(spot)?; return Ok(Err(top(v.els, x, y).map(|e| e.name).unwrap_or_default())); } Some(r) => r.map_err(|e| format!("무엇을 누르는지 볼 수 없음. {e}"))? };
+            let items = match v.pics { None if el.is_some() => return Err(LOST.into()), None => { let (_, x, y) = self.locate(spot)?; return Ok(Err(self.told_at(&v.els, x, y)?)); } Some(r) => r.map_err(|e| format!("무엇을 누르는지 볼 수 없음. {e}"))? };
             let el = match &el { None => None, Some(e) => match again(e, &items, 20) {
                 Some(now) => { *spot = Spot::Pic(w, Box::new(now.clone())); Some(now) }
                 None if t.elapsed() > Duration::from_secs(1) => return Err(LOST.into()),
@@ -184,9 +186,7 @@ impl Worker {
     }
 
     pub(super) fn photo_gate(&mut self, names: &[String], w: Hwnd) -> R<()> {
-        let gates: Vec<Gate> = names.iter().map(|n| self.pol.gate_read(n)).collect();
-        if let Some(i) = gates.iter().position(|g| *g == Gate::UserOnly) { return Err(format!("\"{}\"은(는) 사용자가 직접 눌러야 함", names[i])); }
-        match gates.iter().position(|g| *g == Gate::Ask) { Some(i) => { let what = self.pol.mend(&names[i]); self.ask(&what, w) } None => Ok(()) }
+        match strictest(names, |n| self.pol.gate_read(n))? { Some(n) => { let what = self.pol.mend(n); self.ask(&what, w) } None => Ok(()) }
     }
 
     /// 줄로 가리킨 것을 사진에서 읽은 것들에서 찾는다.

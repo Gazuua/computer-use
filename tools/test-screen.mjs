@@ -16,7 +16,7 @@ const fake = () => {
   window.fake = f;
   window.pcApp = new Proxy({
     state: () => JSON.stringify(state),
-    handSend: (e, id) => { f.sent.push(JSON.parse(e)); if (id) setTimeout(() => pcReply(id, { ok: true, value: f.value }), 5); },
+    handSend: (e, id) => { f.sent.push(JSON.parse(e)); if (id) setTimeout(() => pcReply(id, f.fail ? { ok: false, text: '응답 없음' } : { ok: true, value: f.value }), 5); },
   }, { get: (t, k) => t[k] || ((...a) => { f.calls.push([k, ...a]); }) });
   const real = window.fetch;
   window.fetch = async (u, o) => {
@@ -160,12 +160,26 @@ try {
   await sleep(100);
   check('글 칸을 벗어나면 닫힘', !(await js('document.querySelector(".rv").classList.contains("typing")')));
 
+  await calls();
+  await js('[...document.querySelectorAll(".rv-bar button")][0].click()');
+  check('글 칸이 아니면 글쇠만', (await js('document.querySelector(".rv").classList.contains("typing")')) && !(await calls()).some((x) => x[0] === 'keyboard'));
+  await js('fake.fail = true; document.querySelector(".rv-keys .rv-in").value = "긴 글"; [...document.querySelectorAll(".rv-keys .btn")][0].click()');
+  await sleep(60);
+  check('못 넣으면 쓴 글이 남음', (await js('document.querySelector(".rv-keys .rv-in").value')) === '긴 글');
+  await js('fake.fail = false; pcBack()');
+
   // 화면 고르기 · 단추
   await sent();
   await js(`fake.value = [{ id: 't5', title: '네이버 : 로그인', sub: 'nid.example.com', on: true }, { id: 'w77', title: 'Claude', sub: 'claude', on: false }]`);
   await js('[...document.querySelectorAll(".rv-bar button")].at(-1).click()');
   await sleep(80);
   await shoot('hand-list');
+  await js('pcBack(); for (let i = 0; i < 3; i++) [...document.querySelectorAll(".rv-bar button")].at(-1).click()');
+  await sleep(80);
+  check('거듭 눌러도 목록은 하나', (await js('document.querySelectorAll(".rv > .rv-dim").length')) === 1);
+  await sent();
+  await js('pcBack(); [...document.querySelectorAll(".rv-bar button")].at(-1).click()');
+  await sleep(80);
   await js('[...document.querySelectorAll(".rv-row")][1].click()');
   got = await sent();
   check('다른 화면 고르기', got.map((e) => e.t).join() === 'list,go' && got[1].to === 'w77' && !(await js('!!document.querySelector(".rv-sheet")')), got);
@@ -183,6 +197,7 @@ try {
   await sleep(500);
   await js(`fake.paint({ w: 1200, h: 800, web: false, v: 2, t: 'Claude' }, '#fff', 'Claude')`);
   check('다시 이어짐', (await js('document.querySelector(".rv-note").textContent')) === '');
+  check('뒤로는 앱을 내림', (await js('pcBack()')) === false && (await js('!!document.querySelector(".rv")')));
   await calls();
   await js('[...document.querySelectorAll(".rv-top button")].at(-1).click()');
   check('완료', JSON.stringify(await calls()) === '[["handEnd",true]]');
@@ -234,6 +249,7 @@ try {
   await press('엠보싱'); await press('지우기'); await sleep(120);
   check('지우면 사라짐', !(await names()).includes('엠보싱') && (await js('fake.asks')).includes('row?id=2&gone=1'), await names());
   await shoot('data-undo');
+  check('되돌리기는 목록을 내려도 보임', (await js('getComputedStyle(document.querySelector(".undo")).position')) === 'sticky');
   await press('되돌리기'); await sleep(120);
   check('되돌리기', (await names()).includes('엠보싱') && !(await js('document.body.innerText')).includes('되돌리기'));
   await press('엠보싱'); await js('pcBack()');

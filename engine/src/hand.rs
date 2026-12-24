@@ -187,7 +187,11 @@ impl Hand {
         if STOP.load(SeqCst) { return Err("정지 상태".into()); }
         if win::locked() { return Err("PC가 잠겨 있음".into()); }
         let old = lock(&self.live).take();
-        if let Some(l) = &old { l.over.store(true, SeqCst); }
+        if let Some(l) = &old {
+            l.over.store(true, SeqCst);
+            // 끌다가 끊겼으면 떼어 줄 사람이 없다
+            if l.held.swap(false, SeqCst) { let _ = input::button(false); }
+        }
         // 화면이 꺼져 있으면 크롬이 그리지 않는다
         input::wake();
         let (focus, probe) = watch_focus();

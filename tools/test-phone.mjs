@@ -49,7 +49,7 @@ const ask = (method, url, body, extra = {}) => new Promise((done) => {
 });
 const board = async (since = 0, wait = 0) => (await ask('GET', `/api/poll?since=${since}&wait=${wait}`)).j;
 const keys = () => { const k = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }); return { ...k, hex: k.publicKey.export({ type: 'spki', format: 'der' }).toString('hex') }; };
-// PC 승인 창: 떠 있나 · 단추 누르기 (6 예 · 7 아니요)
+// PC 승인 창: 떠 있나 · 단추 누르기 (1 확인 · 2 취소)
 const box = (code, press = 0) => spawnSync('pwsh', ['-NoProfile', '-Command', `$t = Add-Type -PassThru -Name U -Namespace T -MemberDefinition '[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c,string t); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);'
 $h = $t::FindWindow([NullString]::Value, 'PC 조작 승인 ${code}'); if ($h -ne 0 -and ${press}) { [void]$t::PostMessage($h, 0x111, ${press}, 0) }; [int]($h -ne 0)`], { encoding: 'utf8' }).stdout.trim() === '1';
 /** 보이는지까지. 앞에서 조작하는 동안에는 숨어 있다 */
@@ -152,9 +152,9 @@ try {
   const c6 = doit({ click: del }).out.match(/\[(\w{4})\]/)[1];
   check('대화 승인도 그대로 됨', pc('approve', c6, '지워').code === 0 && count() === 'count 2 영구 삭제');
   const c7 = doit({ click: del }).out.match(/\[(\w{4})\]/)[1], w7 = pcLater('wait', c7); await sleep(300);
-  check('PC 창에서 예를 누르면 실행', box(c7, 6) && (await w7).code === 0 && count() === 'count 3 영구 삭제', count());
+  check('PC 창에서 확인을 누르면 실행', box(c7, 1) && (await w7).code === 0 && count() === 'count 3 영구 삭제', count());
   const c8 = doit({ click: del }).out.match(/\[(\w{4})\]/)[1], w8 = pcLater('wait', c8); await sleep(300);
-  check('PC 창에서 아니요를 누르면 거절', box(c8, 7) && (await w8).out.includes('거절') && count() === 'count 3 영구 삭제', count());
+  check('PC 창에서 취소를 누르면 거절', box(c8, 2) && (await w8).out.includes('거절') && count() === 'count 3 영구 삭제', count());
   const c9 = doit({ click: del }).out.match(/\[(\w{4})\]/)[1]; await sleep(300);
   check('엔진은 승인 창을 보지 못함', box(c9) && pc('look', `PC 조작 승인 ${c9}`).out.includes('못 찾음'));
   check('상태에 폰이 보임', pc('status').out.includes('폰 연결됨'), pc('status').out);
@@ -194,7 +194,7 @@ try {
   const hid2 = !visible(c13); await busy2; await sleep(200);
   check('떠 있던 승인 창은 숨었다가 돌아옴', hid2 && visible(c13), String(hid2));
   const w13 = pcLater('wait', c13);
-  check('돌아온 창에서 예를 누르면 실행', box(c13, 6) && (await w13).code === 0 && shop.paid === 2, String(shop.paid));
+  check('돌아온 창에서 확인을 누르면 실행', box(c13, 1) && (await w13).code === 0 && shop.paid === 2, String(shop.paid));
   // 승인 창의 「예」는 y로도 눌린다
   let safe = true, typed = 0;
   for (let i = 0; i < 4; i++) {

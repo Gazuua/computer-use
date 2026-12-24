@@ -192,7 +192,8 @@ impl Saved {
         std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
         let file = d.join(format!("{name}.json"));
         if file.exists() { std::fs::copy(&file, d.join(format!("{name}.bak"))).map_err(|e| e.to_string())?; }
-        std::fs::write(&file, self.text()).map_err(|e| e.to_string())?;
+        let new = d.join(format!("{name}.new"));
+        write(&new, self.text().as_bytes()).and_then(|_| std::fs::rename(&new, &file)).map_err(|e| e.to_string())?;
         Ok(file)
     }
 
@@ -208,6 +209,14 @@ impl Saved {
         let steps: Vec<String> = self.steps.iter().map(|s| format!("    {}", json(s))).collect();
         format!("{{\n  \"about\": {},\n  \"args\": {},\n  \"steps\": [\n{}\n  ]\n}}\n", json(&self.about), json(&self.args), steps.join(",\n"))
     }
+}
+
+/// 디스크에 닿을 때까지 쓴다. 전원이 끊겨도 빈 파일이 남지 않게.
+pub fn write(file: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(file)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 fn json(v: &impl Serialize) -> String { serde_json::to_string(v).unwrap_or_default() }

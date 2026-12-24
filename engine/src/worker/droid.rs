@@ -3,7 +3,6 @@ use super::photo::{NO_AS, again, call_it, mended, near, pictured, under};
 use super::*;
 use crate::eye::{self, Names, Pic};
 use crate::pick::Seen;
-use crate::policy::To;
 use crate::proto::Lines;
 use serde_json::{Value, json};
 
@@ -30,6 +29,8 @@ pub(super) struct Item {
     pub(super) names: Vec<String>,
     pub(super) value: String,
     pub(super) secret: bool,
+    /// 키보드 초점이 있는지. 단추에 있으면 Enter가 그것을 누른다
+    pub(super) focused: bool,
     pub(super) line: String,
     pub(super) at: [i32; 4],
     /// 사진에서 읽었다
@@ -108,13 +109,6 @@ pub(super) struct Mine {
 /// 단계가 가리키는 것
 enum On { El(Box<Item>), At(i32, i32), Screen }
 
-/// 사용자가 직접 넣어야 하는 칸. 크롬 확장(page.js)의 `secret`과 같은 말이다.
-pub(super) fn is_secret(label: &str) -> bool {
-    let t: String = label.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
-    ["카드번호", "주민번호", "주민등록번호", "여권번호", "외국인등록", "인증번호", "보안카드", "비밀번호", "password", "passwd"].iter().any(|w| t.contains(w))
-        || label.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "cvc" | "cvv" | "otp" | "pin"))
-}
-
 /// 비밀번호를 누르는 숫자판인지: 숫자 열 개가 다 있고, 비밀번호를 묻는 글이 함께 있다.
 fn is_pin_pad(items: &[(u32, Item)]) -> bool {
     let digits: HashSet<&str> = items.iter().map(|(_, e)| e.name.as_str()).filter(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()).collect();
@@ -175,6 +169,7 @@ fn elements(v: &Value) -> Vec<Item> {
             e.names = [own.clone(), desc, all.clone()].into_iter().filter(|t| !t.is_empty()).collect();
             e.names.dedup();
             e.name = squeeze(&if e.kind == "edit" { [s(n, "h"), own, if is(n, 'T') { s(n, "t") } else { String::new() }].into_iter().find(|t| !t.is_empty()).unwrap_or_default() } else if own.is_empty() { all } else { own }, 200);
+            e.focused = is(n, 'f');
             // 이름 있는 단추들을 품기만 한 껍데기
             if e.name.is_empty() && busy[i] && e.kind != "edit" { continue; }
             e.secret = e.kind == "edit" && (is(n, 'P') || is_secret(&format!("{} {} {}", e.name, s(n, "d"), s(n, "v").replace('_', " "))));
@@ -268,7 +263,7 @@ pub(super) fn one(p: &Pick, els: &[(u32, Item)]) -> Result<usize, String> {
 /// 사진에서 읽은 글은 볼 때마다 조금 다르게 읽힐 수 있다. 찾는 이름과 한두 낱자만 다른 것을 그 이름으로 고쳐 본다.
 fn misread(p: &Pick, els: &[(u32, Item)]) -> Vec<(u32, Item)> {
     let Some(name) = p.said().filter(|_| els.iter().any(|(_, e)| e.photo) && !p.any(&seen(els))) else { return vec![] };
-    els.iter().map(|(n, e)| (*n, if e.photo && e.names.iter().any(|t| eye::alike(t, name)) { Item { name: name.into(), ..e.clone() } } else { e.clone() })).collect()
+    els.iter().map(|(n, e)| (*n, if e.photo && e.names.iter().any(|t| same_word(t, name)) { Item { name: name.into(), ..e.clone() } } else { e.clone() })).collect()
 }
 
 pub(super) fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
@@ -306,6 +301,21 @@ fn next_of(els: &[(u32, Item)], want: &Pick, only: &[Pick], not: &[Pick], done: 
 
 /// 읽을 때마다 조금 다르게 읽히는 것은 같은 것으로 친다. 다른 것을 같다고 하면 하나를 거를 뿐이고, 같은 것을 다르다고 하면 두 번 누른다.
 fn same_row(a: &[String], b: &[String]) -> bool { a == b || a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a == b || eye::alike(a, b)) }
+
+/// 잘못 읽은 것까지 같은 이름으로 볼지. 사람 이름 같으면 똑같을 때만. 「김민수」와 「김민주」는 낱자 하나 차이다.
+pub(super) fn same_word(read: &str, name: &str) -> bool {
+    const FAMILY: &str = "김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모";
+    let t = eye::squash(name);
+    let person = t.chars().count() == 3 && t.chars().all(|c| ('가'..='힣').contains(&c)) && t.chars().next().is_some_and(|c| FAMILY.contains(c));
+    if person { eye::squash(read) == t } else { eye::alike(read, name) }
+}
+
+/// 같은 줄에 있던 것과 하나도 겹치지 않으면 다른 줄이다. 금액과 숫자는 줄마다 같을 수 있고 누르면 바뀌기도 해서 치지 않는다.
+fn other_row(was: &[String], now: &[String], own: &str) -> bool {
+    let tell = |v: &[String]| v.iter().filter(|t| *t != own && !is_money(t) && t.chars().any(char::is_alphabetic)).cloned().collect::<Vec<_>>();
+    let (was, now) = (tell(was), tell(now));
+    !was.is_empty() && !now.is_empty() && !was.iter().any(|w| now.contains(w))
+}
 
 /// 글로 찾을 때. 사진에서 다르게 읽힌 것도 본다.
 pub(super) fn says(e: &Item, low: &str) -> bool {
@@ -542,6 +552,10 @@ impl Worker {
     fn droid_fresh(&mut self, e: &Item) -> R<Item> {
         self.droid_return()?;
         let t = Instant::now();
+        // 「담기」가 줄마다 있으면 이름만으로는 다른 상품의 것으로 바뀌었는지 모른다
+        let shown: Vec<Item> = self.me.mob.seen.iter().map(|(_, x)| x.clone()).collect();
+        let row = if shown.iter().filter(|x| x.kind == e.kind && x.name == e.name).count() > 1 && shown.iter().any(|x| x.node == e.node && x.at == e.at) { beside(&shown, e) } else { vec![] };
+        let moved = |els: &Els, now: &Item| !row.is_empty() && other_row(&row, &beside(&els.iter().map(|(_, x)| x.clone()).collect::<Vec<_>>(), now), &e.name);
         loop {
             // 앱을 막 바꾸는 중에는 읽지 못할 수 있다
             let els = match self.droid_read(false) { Ok(v) => v, Err(x) if t.elapsed() > Duration::from_secs(2) => return Err(x), Err(_) => { sleep(200); continue } };
@@ -551,9 +565,9 @@ impl Worker {
                 sleep(150);
                 continue;
             }
-            if let Some((_, now)) = els.iter().find(|(_, x)| x.node == e.node && plain(x.kind) == plain(e.kind) && x.name == e.name) { return Ok(now.clone()); }
+            if let Some((_, now)) = els.iter().find(|(_, x)| x.node == e.node && plain(x.kind) == plain(e.kind) && x.name == e.name) && !moved(&els, now) { return Ok(now.clone()); }
             let same: Vec<&Item> = els.iter().map(|(_, x)| x).filter(|x| plain(x.kind) == plain(e.kind) && x.line.strip_prefix(x.kind) == e.line.strip_prefix(e.kind)).collect();
-            if let [one] = same[..] { return Ok(one.clone()); }
+            if let [one] = same[..] && !moved(&els, one) { return Ok(one.clone()); }
             if t.elapsed() > Duration::from_secs(1) { return Err(LOST.into()); }
             sleep(150);
         }
@@ -721,16 +735,17 @@ impl Worker {
         self.droid_do(s, on)
     }
 
-    fn droid_gate(&mut self, names: &[String]) -> R<()> {
-        let gates: Vec<Gate> = names.iter().map(|n| if self.me.mob.now.photo { self.pol.gate_read(n) } else { self.pol.gate_within(n, 60, To::Here) }).collect();
-        if let Some(i) = gates.iter().position(|g| *g == Gate::UserOnly) { return Err(format!("\"{}\"은(는) 사용자가 직접 눌러야 함", names[i])); }
-        let Some(i) = gates.iter().position(|g| *g == Gate::Ask) else { return Ok(()) };
-        let lines: Vec<String> = self.me.mob.now.items.iter().filter(|e| !e.secret && (e.kind != "button" || is_money(&e.name)))
-            .map(|e| if e.photo { mended(e) } else if e.value.is_empty() || e.value == e.name { e.name.clone() } else { format!("{}: {}", e.name, e.value) })
-            .map(|l| squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty()).collect();
+    /// 그것을 누르기 전에. 끌기도 제자리에서 하면 누르는 것이고, 길게 눌러 결제하는 단추도 있다.
+    fn droid_gate(&mut self, e: &Item) -> R<()> {
+        let pad = || is_pin_pad(&self.me.mob.now.items.iter().map(|e| (0, e.clone())).collect::<Vec<_>>());
+        if e.name.len() == 1 && e.name.as_bytes()[0].is_ascii_digit() && pad() { return Err("비밀번호 숫자판은 사용자가 직접 눌러야 함".into()); }
+        let names = if e.names.is_empty() { vec![e.name.clone()] } else { e.names.clone() };
+        let Some(name) = strictest(&names, |n| if self.me.mob.now.photo { self.pol.gate_read(n) } else { self.pol.gate_within(n, 60, To::Here) })? else { return Ok(()) };
+        let lines: Vec<String> = self.me.mob.now.items.iter().filter(|e| !e.secret)
+            .filter_map(|e| if e.photo { Some(squeeze(&mended(e), 120)).filter(|l| !l.is_empty() && (e.kind != "button" || is_money(l))) } else { consent::told(e.kind == "button", &e.name, &e.value) }).collect();
         let s = &self.me.mob.now;
         let place = if s.title.is_empty() || s.title == s.app { format!("폰 · {}", s.app) } else { format!("폰 · {} · {}", s.app, squeeze(&s.title, 60)) };
-        let (what, place) = if s.photo { (self.pol.mend(&names[i]), format!("{place} (사진에서 읽음)")) } else { (names[i].clone(), place) };
+        let (what, place) = if s.photo { (self.pol.mend(name), format!("{place} (사진에서 읽음)")) } else { (name.clone(), place) };
         self.consent(Consent { what, place, facts: facts(&lines) })
     }
 
@@ -796,11 +811,9 @@ impl Worker {
             On::Screen => (None, (0, 0)),
         };
         let press = s.click.is_some() || s.double.is_some() || s.right.is_some();
-        let el = if !(self.me.mob.now.photo && (press || s.drag.is_some()) && !matches!(on, On::Screen)) { el } else {
-            let e = self.droid_under(el, spot)?;
-            if s.drag.is_some() { self.droid_gate(&e.names)?; }
-            Some(e)
-        };
+        let press = press || s.drag.is_some();
+        let el = if self.me.mob.now.photo && press && !matches!(on, On::Screen) { Some(self.droid_under(el, spot)?) } else { el };
+        if s.drag.is_some() && let Some(e) = &el { self.droid_gate(e)?; }
         if matches!(on, On::At(..)) && press && let Some(why) = &self.me.mob.now.blind { return Err(format!("무엇을 누르는지 볼 수 없음. {why}")); }
         let known = match &s.r#as { Some(n) => Some(self.droid_name(n, spot)?), None => None };
         if s.hover.is_some() && let Some(k) = known { return Ok(k); }
@@ -811,11 +824,7 @@ impl Worker {
             if t.is_none() { continue; }
             if matches!(on, On::Screen) { return Err("누를 요소 번호를 적으세요".into()); }
             let name = el.as_ref().map(|e| e.name.clone()).unwrap_or_default();
-            if let Some(e) = &el {
-                if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && is_pin_pad(&self.me.mob.now.items.iter().map(|e| (0, e.clone())).collect::<Vec<_>>()) { return Err("비밀번호 숫자판은 사용자가 직접 눌러야 함".into()); }
-                let names = if e.names.is_empty() { vec![e.name.clone()] } else { e.names.clone() };
-                if !right { self.droid_gate(&names)?; }
-            }
+            if let Some(e) = &el { self.droid_gate(e)?; }
             let short = squeeze(&name, 60);
             let node = el.as_ref().and_then(|e| if right { e.long } else { e.act });
             if let (Some(id), false, false, 1) = (node, s.mouse, at, times) {
@@ -848,7 +857,7 @@ impl Worker {
         if s.set.is_some() || s.r#type.is_some() && el.is_some() {
             let e = need("넣기")?;
             let text = s.text.as_deref().or(s.r#type.as_deref()).ok_or("set에는 text가 필요함")?;
-            if e.secret { return Err("비밀번호 · 카드번호 같은 칸은 사용자가 직접 입력해야 함".into()); }
+            if e.secret { return Err(OWN.into()); }
             if e.kind != "edit" && s.set.is_some() { return Err("글을 넣는 칸이 아님. 눌러서 고르세요".into()); }
             let v = self.droid("write", json!({ "node": e.node, "text": text, "add": s.set.is_none() }))?;
             let now = v.as_str().unwrap_or("");
@@ -872,7 +881,7 @@ impl Worker {
                 self.droid_return()?;
                 self.droid_focus()?;
                 // 초점이 단추에 있으면 Enter가 그것을 누른다
-                if key == "enter" && let Some(e) = self.me.mob.now.items.iter().find(|e| e.kind != "edit" && e.line.contains("[포커스]")).cloned() { self.droid_gate(&e.names)?; }
+                if key == "enter" && let Some(e) = self.me.mob.now.items.iter().find(|e| e.kind != "edit" && e.focused).cloned() { self.droid_gate(&e)?; }
             }
             self.droid("key", json!({ "key": key }))?;
             // 우리가 넘긴 화면이다. 이어서 하는 단계를 사용자가 넘긴 것으로 보지 않는다
@@ -909,7 +918,7 @@ impl Worker {
     /// 글자가 들어갈 칸이 비밀번호 칸이면 멈춘다.
     fn droid_focus(&mut self) -> R<()> {
         let els = self.droid_read(false)?;
-        if els.iter().any(|(_, e)| e.secret && e.line.contains("[포커스]")) { return Err("비밀번호 · 카드번호 같은 칸은 사용자가 직접 입력해야 함".into()); }
+        if els.iter().any(|(_, e)| e.secret && e.focused) { return Err(OWN.into()); }
         Ok(())
     }
 }
@@ -953,6 +962,26 @@ mod tests {
     }
 
     #[test]
+    fn people_are_not_mixed_up() {
+        assert!(!same_word("김민주", "김민수") && same_word("김 민수", "김민수") && same_word("아니오", "아니요") && same_word("이세하기", "이체하기"));
+        let e = |name: &str, y: i32| Item { photo: true, kind: "text", name: name.into(), names: vec![name.into()], at: [0, y, 100, y + 40], ..Item::default() };
+        let els = |v: &[(&str, i32)]| v.iter().enumerate().map(|(i, (n, y))| (i as u32, e(n, *y))).collect::<Vec<_>>();
+        let was = e("김민수", 100);
+        assert!(again(&was, &els(&[("김민주", 100)]), 20).is_none());
+        // 똑같은 것이 있으면 비슷한 것보다 먼저
+        assert_eq!(again(&was, &els(&[("김민주", 100), ("김민수", 400)]), 20).unwrap().at[1], 400);
+        assert!(again(&e("이체하기", 100), &els(&[("이세하기", 104)]), 20).is_some() && again(&e("이체하기", 100), &els(&[("이세하기", 400)]), 20).is_none());
+    }
+
+    #[test]
+    fn a_button_on_another_row() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(other_row(&v(&["우유", "2,900원", "담기"]), &v(&["식빵", "2,900원", "담기"]), "담기"));
+        assert!(!other_row(&v(&["우유", "1", "담기"]), &v(&["우유", "2", "담기"]), "담기"));
+        assert!(!other_row(&v(&["2,900원", "담기"]), &v(&["3,900원", "담기"]), "담기"));
+    }
+
+    #[test]
     fn a_row_swallows_its_words() {
         let v = json!([
             { "i": 1, "c": "FrameLayout", "b": [0, 0, 1000, 2000], "f": "c" },
@@ -986,8 +1015,6 @@ mod tests {
 
     #[test]
     fn secrets_and_pin_pads() {
-        for t in ["비밀 번호", "OTP", "카드번호 16자리", "cvc"] { assert!(is_secret(t), "{t}"); }
-        for t in ["검색", "opinion", "shopping", "메모"] { assert!(!is_secret(t), "{t}"); }
         let pad = |title: &str| -> Vec<(u32, Item)> { (0..10).map(|n| n.to_string()).chain([title.to_string()]).map(|name| (0, Item { name, ..Item::default() })).collect() };
         assert!(is_pin_pad(&pad("간편 비밀번호를 입력하세요")) && !is_pin_pad(&pad("보낼 금액")));
     }

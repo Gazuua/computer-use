@@ -56,12 +56,21 @@ pub fn plans() -> Result<Plans, String> {
 /// 돌리는 쪽이 반쯤 쓰인 것을 읽지 않게 다 쓴 다음 바꿔 놓는다.
 fn put(file: PathBuf, v: &impl Serialize) -> Result<(), String> {
     let new = file.with_extension("new");
-    std::fs::create_dir_all(saved::dir()).and_then(|_| std::fs::write(&new, serde_json::to_vec_pretty(v)?)).and_then(|_| std::fs::rename(&new, file)).map_err(|e| e.to_string())
+    std::fs::create_dir_all(saved::dir()).and_then(|_| saved::write(&new, &serde_json::to_vec_pretty(v)?)).and_then(|_| std::fs::rename(&new, file)).map_err(|e| e.to_string())
 }
 
 pub fn keep(p: &Plans) -> Result<(), String> { put(plan_file(), p) }
 
 pub fn ran() -> BTreeMap<String, Ran> { std::fs::read_to_string(ran_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default() }
+
+/// 돌리는 쪽이 보는 기록. 읽지 못하면 None이고, 깨졌으면 옆으로 치우고 새로 시작한다.
+fn records() -> Option<BTreeMap<String, Ran>> {
+    match std::fs::read_to_string(ran_file()) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
+        Err(_) => None,
+        Ok(s) => Some(serde_json::from_str(&s).unwrap_or_else(|_| { let _ = std::fs::rename(ran_file(), ran_file().with_extension("bad")); BTreeMap::new() })),
+    }
+}
 
 /// "2026-01-31 09:00"
 pub fn now() -> String {
@@ -101,41 +110,67 @@ fn steps(name: &str) -> Result<Vec<Step>, String> {
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
-struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String }
+struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool }
+
+/// 엔진이 켜져 있는 동안 기억하는 것.
+#[derive(Default)]
+struct Mem {
+    turns: HashMap<String, Turn>,
+    /// 마지막으로 한 날. 파일에 적지 못해도 같은 일을 두 번 하지 않게
+    done: HashMap<String, String>,
+    /// 일정을 이어서 못 읽은 횟수
+    lost: u32,
+}
+
+/// 못 시작하는 까닭이 어떻게 풀리는지: 기다리면, 폰이 깨면, 사용자가 손대야.
+#[derive(PartialEq)]
+enum Wait { Soon, Asleep, You }
 
 /// `unit`은 기다리는 시간의 잣대. 시험에서만 줄인다.
 pub struct Clock { pub lanes: Arc<Lanes>, pub desk: Arc<Desk>, pub droid: Arc<Droid>, pub hand: Arc<Hand>, pub unit: Duration }
 
 impl Clock {
     pub fn serve(self) {
-        let mut turns: HashMap<String, Turn> = HashMap::new();
+        let mut mem = Mem::default();
         loop {
             // 할 때가 됐는데 폰이 자고 있으면 천천히 본다. 볼 때마다 폰의 통신이 깬다
-            let asleep = self.tick(&mut turns);
+            let asleep = self.tick(&mut mem);
             std::thread::sleep(self.unit * if asleep { 30 } else { 5 });
         }
     }
 
-    fn tick(&self, turns: &mut HashMap<String, Turn>) -> bool {
-        // 고치는 중이라 못 읽으면 다음에
-        let Ok(plans) = plans() else { return false };
-        let (now, ran, mut asleep) = (now(), ran(), false);
-        let due: BTreeMap<&String, String> = plans.iter().filter_map(|(n, p)| Some((n, p.due(&now, ran.get(n).map_or("", |r| &r.day))?))).collect();
+    fn tick(&self, mem: &mut Mem) -> bool {
+        // 고치는 중이라 못 읽으면 다음에. 계속 못 읽으면 모든 일정이 멈춘 것이니 한 번 알린다
+        let plans = match plans() {
+            Ok(p) => { mem.lost = 0; p }
+            Err(e) => { mem.lost += 1; if mem.lost == 36 { self.desk.tell("일정", &format!("읽지 못해 모두 멈춤: {e}"), false); } return false }
+        };
+        let Some(ran) = records() else { return false };
+        let (now, mut asleep) = (now(), false);
+        let last = |n: &String| ran.get(n).map_or("", |r| &r.day).max(mem.done.get(n).map_or("", |d| d));
+        let due: BTreeMap<&String, String> = plans.iter().filter_map(|(n, p)| Some((n, p.due(&now, last(n))?))).collect();
         // 그날이 다 가도록 못 한 것. 일정을 지웠으면 그냥 잊는다
-        let gone: Vec<String> = turns.iter().filter(|(n, t)| due.get(n) != Some(&t.day)).map(|(n, _)| n.clone()).collect();
+        let gone: Vec<String> = mem.turns.iter().filter(|(n, t)| due.get(n) != Some(&t.day)).map(|(n, _)| n.clone()).collect();
         for n in gone {
-            let Some(mut t) = turns.remove(&n) else { continue };
+            let Some(mut t) = mem.turns.remove(&n) else { continue };
             if !plans.contains_key(&n) { continue; }
             t.bad.push(format!("못 함: {}", t.why));
-            self.end(&n, t);
+            self.end(mem, &n, t);
         }
         for (name, day) in &due {
             let p = &plans[*name];
-            let t = turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new() });
+            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false });
             if Instant::now() < t.after { continue; }
             if p.say.is_empty() {
                 let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
-                if let Err((e, sleeps)) = self.ready(phone) { t.why = e; asleep |= sleeps; continue; }
+                if let Err((e, wait)) = self.ready(phone) {
+                    asleep |= wait == Wait::Asleep;
+                    // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
+                    if wait != Wait::You { t.held = None; }
+                    else if !t.told && t.held.get_or_insert_with(Instant::now).elapsed() > self.unit * 300 { t.told = true; self.desk.tell(name, &format!("시작하지 못하고 기다림: {e}"), false); }
+                    t.why = e;
+                    continue;
+                }
                 let at = Instant::now();
                 if phone { self.lanes.handle(WHO, Request::Tidy { start: true }); }
                 let over = self.go(t);
@@ -143,27 +178,28 @@ impl Clock {
                 t.secs += at.elapsed().as_secs_f64();
                 if !over { continue; }
             }
-            if let Some(t) = turns.remove(*name) { if p.say.is_empty() { self.end(name, t) } else { self.close(name, t.day, true, p.say.clone()) } }
+            if let Some(t) = mem.turns.remove(*name) { if p.say.is_empty() { self.end(mem, name, t) } else { self.close(mem, name, t.day, true, p.say.clone()) } }
         }
         asleep
     }
 
-    /// 지금 시작해도 되는지. 안 되면 까닭과, 폰이 자고 있는지.
-    fn ready(&self, phone: bool) -> Result<(), (String, bool)> {
-        let no = |t: &str| Err((t.to_string(), false));
-        if STOP.load(Ordering::SeqCst) { return no("엔진이 정지돼 있음"); }
+    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지.
+    fn ready(&self, phone: bool) -> Result<(), (String, Wait)> {
+        let no = |t: &str| Err((t.to_string(), Wait::Soon));
+        let you = |t: &str| Err((t.to_string(), Wait::You));
+        if STOP.load(Ordering::SeqCst) { return you("엔진이 정지돼 있음"); }
         if self.hand.busy() { return no("원격 화면을 쓰는 중"); }
+        // 기다리던 승인은 같은 곳에서 다른 조작을 하면 취소된다
+        if self.desk.asking(if phone { Lane::Phone } else { Lane::Pc }) { return you("다른 승인을 기다리는 중"); }
         if !phone { return if win::locked() { no("PC가 잠겨 있음") } else { Ok(()) }; }
-        // 기다리던 승인은 다른 조작을 하면 취소된다
-        if self.desk.asking(Lane::Phone) { return no("폰에서 다른 승인을 기다리는 중"); }
         if self.droid.idle() < self.unit * 60 { return no("폰에서 다른 일을 하는 중"); }
         let v = match self.droid.try_call("state", serde_json::json!({}), Duration::from_secs(4)) {
             None => return no("폰에서 다른 일을 하는 중"),
-            Some(Err(_)) => return Err(("폰이 연결돼 있지 않음".into(), true)),
+            Some(Err(_)) => return Err(("폰이 연결돼 있지 않음".into(), Wait::Asleep)),
             Some(Ok((v, _))) => v,
         };
-        if v["locked"] == true || v["off"] == true { return Err(("폰이 잠겨 있음".into(), true)); }
-        if v["paused"] == true { return no("폰에서 조작을 멈춰 둠"); }
+        if v["locked"] == true || v["off"] == true { return Err(("폰이 잠겨 있음".into(), Wait::Asleep)); }
+        if v["paused"] == true { return you("폰에서 조작을 멈춰 둠"); }
         if !v["pkg"].as_str().unwrap_or("").contains("launcher") { return no("폰을 쓰는 중"); }
         Ok(())
     }
@@ -212,20 +248,26 @@ impl Clock {
         r.text.find("못 닫음").map_or(String::new(), |i| r.text[i..].lines().next().unwrap_or("").into())
     }
 
-    fn end(&self, name: &str, t: Turn) {
+    fn end(&self, mem: &mut Mem, name: &str, t: Turn) {
         let ok = t.bad.is_empty();
         let text = if ok { format!("{}개 됨 ({:.0}초)", t.done, t.secs) } else { format!("{}{}", if t.done > 0 { format!("{}개 됨 · ", t.done) } else { String::new() }, t.bad.join(" · ")) };
         let text = if t.stuck.is_empty() { text } else { format!("{text} · {}", t.stuck) };
-        self.close(name, t.day, ok, text);
+        self.close(mem, name, t.day, ok, text);
     }
 
-    fn close(&self, name: &str, day: String, ok: bool, text: String) {
+    fn close(&self, mem: &mut Mem, name: &str, day: String, ok: bool, text: String) {
         self.desk.tell(name, &text, ok);
-        let mut m = ran();
-        m.insert(name.into(), Ran { day, ok, text });
-        let _ = put(ran_file(), &m);
+        mem.done.insert(name.into(), day.clone());
         // 지난 것도 이 PC에만 쌓아 둔다
-        let row = [name, if ok { "완료" } else { "다시 확인" }, &m[name].text].map(|s| s.into());
+        let row = [name, if ok { "완료" } else { "다시 확인" }, &text].map(|s| s.into());
+        // 백신이나 백업이 잠깐 잡고 있을 수 있다. 못 읽은 채로 쓰면 다른 일정의 기록이 지워진다
+        for _ in 0..5 {
+            if let Some(mut m) = records() {
+                m.insert(name.into(), Ran { day: day.clone(), ok, text: text.clone() });
+                if put(ran_file(), &m).is_ok() { break; }
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         let _ = sheets::add(sheets::RUNS, sheets::More { cols: ["이름", "상태", "결과"].map(String::from).into(), rows: vec![row.into()] });
     }
 }

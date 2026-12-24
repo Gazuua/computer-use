@@ -106,7 +106,7 @@ impl Worker {
         let lines = text.contains(['\n', '\r']);
         if lines && !matches!(way, Way::Native(_, true)) { return None; }
         self.target(e.hwnd);
-        if lines && let Err(x) = self.gate_lines(e.hwnd, text) { return Some(Err(x)); }
+        if lines && let Err(x) = self.gate_lines(e.hwnd, text, &Told { names: vec![e.name.clone()], button: false }) { return Some(Err(x)); }
         let read = || match way { Way::Native(w, _) => Some(win::text_of(w)), Way::Value => e.value_now() };
         let was = read()?;
         let sent = match way {
@@ -131,7 +131,7 @@ impl Worker {
         if !self.quiet(s) || !KEYS.contains(&combo.to_lowercase().as_str()) { return None; }
         let e = self.aimed(s)?;
         let Way::Native(to, _) = self.way(&e)? else { return None };
-        if let Err(x) = self.gate_key(e.hwnd, combo, &e.name) { return Some(Err(x)); }
+        if let Err(x) = self.gate_key(e.hwnd, combo, &Told { names: vec![e.name.clone()], button: false }) { return Some(Err(x)); }
         if matches!(combo.to_lowercase().as_str(), "enter" | "return" | "esc") { self.typed.1.clear(); }
         Some(win::send_key(to, keys[0]).map(|_| format!("{combo} (뒤에서)")))
     }

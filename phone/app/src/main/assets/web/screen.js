@@ -207,6 +207,7 @@ const Hand = (() => {
     field.placeholder = secret ? '비밀번호' : '글';
     if (!keys) { keys = how; root.classList.add('typing'); }
     fit(false);
+    if (how === 'hand' && !v.f) return; // 글 칸이 아니면 글쇠만. 폰 자판은 입력 칸을 누르면 뜬다
     field.focus();
     pcApp.keyboard(true);
   }
@@ -219,19 +220,20 @@ const Hand = (() => {
     root.classList.remove('typing');
     fit(false);
   }
-  /** 쓴 글을 PC 의 칸에 넣는다. 비었으면 엔터 */
-  function put() {
-    const s = field.value;
+  /** 쓴 글을 PC 의 칸에 넣는다. 비었으면 엔터 · 못 넣었으면 쓴 글을 돌려놓는다 */
+  async function put() {
+    const s = field.value, plain = field.type === 'text';
     field.value = '';
-    if (s) tell({ t: 'text', s }); else tell({ t: 'key', k: 'enter' });
     field.focus();
+    const r = await tell(s ? { t: 'text', s } : { t: 'key', k: 'enter' });
+    if (s && !r.ok && plain && keys && field.type === 'text' && !field.value) field.value = s;
   }
 
   // ---- 화면 고르기 ----
   async function list() {
     if (sheet) return shut();
     const r = await tell({ t: 'list' });
-    if (!r.ok || !root) return;
+    if (!r.ok || !root || sheet) return; // 기다리는 사이 또 눌렀으면 하나만
     const url = $('input', 'rv-in');
     url.type = 'url';
     url.placeholder = '주소';
@@ -303,6 +305,7 @@ const Hand = (() => {
 
   return {
     open,
+    live: () => !!root,
     /** 뒤로 단추: 떠 있는 것부터 닫는다 */
     back() { if (!root) return false; if (sheet) shut(); else if (keys) hideKeys(); else if (k > base * 1.01) fit(true); else return false; return true; },
   };

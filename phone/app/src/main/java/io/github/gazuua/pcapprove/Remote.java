@@ -48,6 +48,7 @@ final class Remote implements Runnable {
     private final List<Item> queue = new ArrayList<>();
     private long sent;
     private volatile boolean over;
+    volatile boolean mine; // 끝낸 것이 나인지 (아니면 PC 쪽에서 끝났다)
 
     Remote(JSONObject card) throws Exception {
         code = card.getString("code");
@@ -108,6 +109,7 @@ final class Remote implements Runnable {
     byte[] frame(long since) throws Exception {
         Net.Raw r = Net.raw("/api/frame?code=" + code + "&since=" + since, null);
         if (r.code == 410) {
+            mine = over;
             close();
             return null;
         }

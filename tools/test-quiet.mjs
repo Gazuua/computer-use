@@ -94,7 +94,7 @@ try {
   r = await act({ click: el.name }, { type: '님', in: 'pc-quiet-app' }, { key: 'enter' });
   check('칸을 고르고 이어 치고 엔터', r.code === 0 && r.out.includes('저장됨 홍길동님'), r.out);
   r = await act({ type: 'x', into: el.pw });
-  check('비밀번호 칸은 뒤에서도 거절', r.code !== 0 && r.out.includes('비밀번호 칸은'), r.out);
+  check('비밀번호 칸은 뒤에서도 거절', r.code !== 0 && r.out.includes('사용자가 직접 입력'), r.out);
   r = await act({ click: el.pay });
   check('승인할 것은 뒤에서도 물음', r.code !== 0 && r.out.includes('승인 필요') && !r.out.includes('결제됨'), r.out);
   let s = await see();

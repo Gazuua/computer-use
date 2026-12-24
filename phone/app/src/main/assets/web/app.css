@@ -73,6 +73,7 @@ button { font: inherit; color: inherit; background: none; border: 0; text-align:
 .chips::-webkit-scrollbar { display: none; }
 .phone > .rv-dim { position: fixed; z-index: 2; }
 .chip { flex: none; white-space: nowrap; }
+.undo { position: sticky; top: 0; z-index: 1; background: var(--paper); }
 .chip.on { border-color: var(--pen); color: var(--pen); font-weight: 600; }
 .cell { width: 100%; grid-template-columns: minmax(0, 1fr) auto; border-bottom: 1px solid var(--rule); }
 .cell:last-child { border-bottom: 0; }
@@ -120,7 +121,7 @@ button { font: inherit; color: inherit; background: none; border: 0; text-align:
 .rv.typing .rv-bar { display: none; }
 .rv-line { display: flex; gap: var(--sp-3); }
 .rv-line + .rv-line { margin-top: var(--sp-3); }
-.rv-push .btn { flex: 1 1 auto; padding: 0 var(--sp-3); }
+.rv-push .btn { flex: 1 1 auto; min-height: var(--h-lg); padding: 0 var(--sp-3); }
 .rv-in { flex: 1; width: 100%; min-width: 0; height: var(--h-lg); padding: 0 var(--sp-5); border: 1px solid var(--rule2); border-radius: var(--r-l); background: var(--paper); color: var(--ink); font: inherit; -webkit-user-select: text; user-select: text; }
 .rv-in:focus-visible { outline: 0; border-color: var(--pen); }
 .rv-line .rv-in + .btn { min-height: var(--h-lg); }

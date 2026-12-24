@@ -10,6 +10,7 @@ fn grab(w: Hwnd) -> Result<(Vec<u8>, usize, usize), String> {
     let r = rect(w);
     let (cw, ch) = (r.right - r.left, r.bottom - r.top);
     if cw < 2 || ch < 2 { return Err("창이 최소화됐거나 너무 작음".into()); }
+    if crate::win::hung(w) { return Err("앱이 응답하지 않아 찍을 수 없음".into()); }
     unsafe {
         let screen = GetDC(None);
         let dc = CreateCompatibleDC(Some(screen));

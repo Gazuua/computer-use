@@ -1,4 +1,5 @@
 //! Windows UI Automation으로 창의 요소를 읽고 누른다.
+use crate::policy::is_secret;
 use crate::win::{Hwnd, h};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -6,6 +7,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Ole::SafeArrayDestroy;
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::*;
 use windows::core::{BSTR, Interface};
 
@@ -45,14 +47,28 @@ pub struct El {
     pub screen: Option<Vec<String>>,
 }
 
+/// 누르면 눌리는 것의 이름들. 첫째가 보여 줄 이름이고, 승인 판단은 전부 본다.
+#[derive(Clone, Default)]
+pub struct Told { pub names: Vec<String>, pub button: bool }
+
+/// 키보드를 받을 것.
+pub struct Focused { pub name: String, pub password: bool, pub told: Told }
+
+fn is_button(kind: &str) -> bool { matches!(kind, "button" | "link" | "menu" | "check" | "radio" | "tab") }
+
+/// 숫자를 뺀 이름. 남은 시간이나 개수가 바뀐 것은 같은 것으로 본다.
+fn steady(name: &str) -> String { name.chars().filter(|c| !c.is_ascii_digit()).collect() }
+
 fn msg(e: windows::core::Error) -> String {
     match e.code().0 as u32 {
-        0x80040201 => "요소가 사라짐. look을 다시 하세요".into(),
+        GONE => "요소가 사라짐. look을 다시 하세요".into(),
         0x80131505 => "앱이 응답하지 않음".into(),
         0x80040200 => "비활성 상태라 누를 수 없음".into(),
         c => format!("{} (0x{c:08X})", e.message().trim()),
     }
 }
+
+const GONE: u32 = 0x80040201;
 
 /// 창을 띄우는 버튼은 누른 뒤 응답이 늦을 수 있다. 눌린 것으로 본다.
 fn timed_out(e: &windows::core::Error) -> bool {
@@ -154,7 +170,6 @@ impl Uia {
             let flag = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| bool::try_from(&v).ok()).unwrap_or(false);
             let num = |p| e.GetCachedPropertyValue(p).ok().and_then(|v| i32::try_from(&v).ok());
             let has_value = flag(UIA_IsValuePatternAvailablePropertyId);
-            let password = e.CachedIsPassword().is_ok_and(|b| b.as_bool());
             let sel = flag(UIA_IsSelectionItemPatternAvailablePropertyId);
             let tog = flag(UIA_IsTogglePatternAvailablePropertyId);
             let exp = flag(UIA_IsExpandCollapsePatternAvailablePropertyId);
@@ -162,12 +177,17 @@ impl Uia {
             // Windows Terminal과 예전 콘솔 창
             let term = word(e.CachedClassName()) == "TermControl" || word(e.CachedAutomationId()) == "Text Area";
             let offscreen = e.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+            let kind = e.CachedControlType().unwrap_or_default();
+            let name = called(word(e.CachedName()), || word(e.CachedHelpText()), kind);
+            // 카드번호나 인증번호는 비밀번호 칸으로 표시하지 않는 앱이 많다
+            let password = e.CachedIsPassword().is_ok_and(|b| b.as_bool())
+                || kind == UIA_EditControlTypeId && !term && is_secret(&format!("{name} {}", word(e.CachedAutomationId()).replace('_', " ")));
             El {
                 el: e.clone(),
                 hwnd,
                 rid: self.runtime_id(e),
-                kind: e.CachedControlType().unwrap_or_default(),
-                name: called(word(e.CachedName()), || word(e.CachedHelpText()), e.CachedControlType().unwrap_or_default()),
+                kind,
+                name,
                 value: (has_value && !password)
                     .then(|| e.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok())
                     .flatten()
@@ -207,13 +227,61 @@ impl Uia {
         }
     }
 
-    /// 지금 글자가 들어갈 칸의 (이름, 비밀번호 칸인지).
-    pub fn focused(&self) -> Option<(String, bool)> {
+    /// 지금 키보드를 받을 것.
+    pub fn focused(&self, hwnd: Hwnd) -> Option<Focused> {
+        let e = unsafe { self.auto.GetFocusedElementBuildCache(&self.single) }.ok()?;
+        let e = self.node(&e, hwnd, 1, "");
+        // 글 칸은 이름만 본다. 거기서 Enter를 치면 이름대로 될 수 있다
+        let told = if matches!(e.kind_name(), "edit" | "doc") { None } else { self.told(&e).ok() };
+        Some(Focused { told: told.unwrap_or_else(|| Told { names: vec![e.name.clone()], button: false }), name: e.name, password: e.password })
+    }
+
+    /// 누르기 직전에 다시 읽은 이름들: 자신, 안에 든 글, 감싼 단추. 본 뒤에 다른 것으로 바뀌었으면 누르지 않게 한다.
+    pub fn told(&self, e: &El) -> Result<Told, String> {
+        let kind = e.kind_name();
+        // 글 칸을 누르는 것은 고르는 일일 뿐이다
+        if matches!(kind, "edit" | "doc") { return Ok(Told::default()); }
+        let word = |b: windows::core::Result<BSTR>| b.map(|b| b.display().to_string()).unwrap_or_default();
+        let name = match unsafe { e.el.CurrentName() } {
+            Ok(n) => called(n.display().to_string(), || word(unsafe { e.el.CurrentHelpText() }), e.kind),
+            Err(x) if x.code().0 as u32 == GONE => return Err(msg(x)),
+            Err(_) => e.name.clone(),
+        };
+        if steady(&name) != steady(&e.name) { return Err(format!("이름이 \"{}\"에서 \"{}\"(으)로 바뀜. look을 다시 하세요", squeeze(&e.name, 40), squeeze(&name, 40))); }
+        let mut t = Told { names: vec![name], button: is_button(kind) };
+        let mut add = |n: String| if !n.is_empty() && !t.names.contains(&n) { t.names.push(n) };
+        if kind != "text" && kind != "window" {
+            let inside = self.texts(&e.el);
+            // 글이 여럿 든 것은 단추가 아니라 카드다
+            if t.button || inside.len() <= 4 { add(squeeze(&inside.join(" "), 120)); inside.into_iter().for_each(&mut add); }
+        }
+        // 글이나 그림을 누르면 그것을 품은 단추가 눌린다
+        if !e.acts || matches!(kind, "text" | "image" | "group") {
+            let mut at = e.el.clone();
+            for _ in 0..5 {
+                let Ok(up) = (unsafe { self.walker.GetParentElementBuildCache(&at, &self.single) }) else { break };
+                let p = self.node(&up, e.hwnd, 1, "");
+                if matches!(p.kind_name(), "window" | "doc" | "edit") { break; }
+                if p.acts {
+                    t.button |= is_button(p.kind_name());
+                    // 감싼 단추에 이름이 없으면 그 안의 글들이 이름이다
+                    let inside = self.texts(&up);
+                    let whole = (t.button || inside.len() <= 4).then(|| squeeze(&inside.join(" "), 120));
+                    for n in [p.name].into_iter().chain(whole).chain(if t.button { inside } else { vec![] }) { if !n.is_empty() && !t.names.contains(&n) { t.names.push(n); } }
+                    break;
+                }
+                at = up;
+            }
+        }
+        Ok(t)
+    }
+
+    /// 안에 든 글. 많으면 앞의 몇 개만.
+    fn texts(&self, e: &IUIAutomationElement) -> Vec<String> {
         unsafe {
-            let e = self.auto.GetFocusedElement().ok()?;
-            let word = |b: windows::core::Result<BSTR>| b.map(|b| b.display().to_string()).unwrap_or_default();
-            let name = called(word(e.CurrentName()), || word(e.CurrentHelpText()), e.CurrentControlType().unwrap_or_default());
-            Some((name, e.CurrentIsPassword().is_ok_and(|b| b.as_bool())))
+            let Ok(only) = self.auto.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TextControlTypeId.0)) else { return vec![] };
+            let Ok(all) = e.FindAllBuildCache(TreeScope_Descendants, &only, &self.single) else { return vec![] };
+            (0..all.Length().unwrap_or(0).min(8)).filter_map(|i| all.GetElement(i).ok()?.CachedName().ok()).map(|n| squeeze(&n.display().to_string(), 120)).filter(|n| !n.is_empty()).collect()
         }
     }
 

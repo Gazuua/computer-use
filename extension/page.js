@@ -115,7 +115,7 @@
     if (el.type === 'password') return true;
     if (/\b(cc-(number|csc|exp)|one-time-code|(current|new)-password)/.test(el.autocomplete || '')) return true;
     const key = [...list, el.name || '', el.id || ''].join(' ');
-    return /카드\s*번호|주민\s*(등록)?\s*번호|여권\s*번호|외국인\s*등록|인증\s*번호|보안\s*카드|비밀\s*번호|\b(cvc|cvv|otp|password|passwd)\b/i.test(key);
+    return /카드\s*번호|주민\s*(등록)?\s*번호|여권\s*번호|외국인\s*등록|인증\s*번호|보안\s*카드|비밀\s*번호|password|passwd|\b(cvc|cvv|otp|pin)\b/i.test(key);
   }
 
   const valueOf = (el) => tidy(/^(slider|spinbutton)$/.test(el.getAttribute('role')) && !('value' in el) ? el.getAttribute('aria-valuetext') || el.getAttribute('aria-valuenow') || '' : el.localName === 'select' ? [...el.selectedOptions].map((o) => o.text).join(', ') : 'value' in el ? String(el.value ?? '') : el.innerText || '');
@@ -343,15 +343,32 @@
   }
 
   /** 무엇을 누르게 되는지. 엔진이 이것을 보고 승인이 필요한지 정한다 */
-  function probe(id) {
-    let el = get(id);
+  async function probe(id) {
+    const el = get(id);
+    let hit = null;
+    // 가려졌으면 누를 때 알게 된다
+    try { hit = await reach(el, await bring(el), 1); } catch { /* 화면에 없는 요소 */ }
+    return told(el, hit);
+  }
+
+  /** 잠깐 덮는 것이 있으면 조금 기다린다 */
+  async function reach(el, m, tries = 6) {
+    for (let i = 1; ; i++) {
+      try { return clear(el, m); } catch (e) { if (i >= tries) throw e; await new Promise((r) => setTimeout(r, 100)); }
+    }
+  }
+
+  /** `hit`은 그 자리에서 실제로 눌리는 것. 큰 카드를 가리켰는데 그 안의 단추가 눌릴 수 있다 */
+  function told(el, hit) {
+    const outer = 'a[href],button,summary,label,[role=button],[role=link],[role=menuitem],[role=tab],[onclick]';
     // 글을 가리켰으면 그것을 품은 단추가 눌린다
-    const act = el.closest('a[href],button,summary,label,[role=button],[role=link],[role=menuitem],[role=tab],[onclick]');
+    const act = el.closest(outer), under = hit?.closest(outer);
     const kind = kindOf(el, getComputedStyle(el), false) || 'text', list = names(el, kind);
     if (act && act !== el) list.push(...names(act, 'button'));
+    if (under && under !== act && under !== el) list.push(...names(under, 'button'));
     if (act?.localName === 'label' && act.control) el = act.control;
     // 다른 페이지로 넘어가기만 하는 링크인지
-    const a = el.closest('a[href]'), link = !!a && /^https?:/.test(a.href) && a.href.split('#')[0] !== location.href.split('#')[0] && !a.hasAttribute('onclick') && a.getAttribute('role') !== 'button';
+    const a = (hit || el).closest('a[href]'), inner = under && a && under !== a && holds(a, under) && under.matches('button,[role=button],[onclick]'), link = !!a && !inner && /^https?:/.test(a.href) && a.href.split('#')[0] !== location.href.split('#')[0] && !a.hasAttribute('onclick') && a.getAttribute('role') !== 'button';
     // 장바구니에서는 주문서로 넘어갈 뿐이다
     const last = location.pathname.split('/').pop(), cart = (/^cart\./i.test(location.host) || /(cart|basket)(?![a-z])/i.test(last)) && !/checkout|payment|order/i.test(last);
     return { names: [...new Set(list)], secret: ['edit', 'spinner'].includes(kind) && secret(el, list), kind, to: cart ? 'cart' : link ? 'link' : '' };
@@ -362,12 +379,9 @@
     // 앞의 일이 끝나는 동안만 잠기는 단추가 많다
     for (const t = Date.now(); shut(el) && Date.now() - t < 1500;) await new Promise((r) => setTimeout(r, 100));
     if (shut(el)) throw new Error('비활성 상태라 누를 수 없음');
-    let t;
-    for (let i = 0; ; i++) {
-      try { t = clear(el, m); break; } catch (e) { if (i > 4) throw e; await new Promise((r) => setTimeout(r, 100)); }
-    }
+    const t = await reach(el, m);
     // 승인 판단에 쓴 이름이 그사이 바뀌었으면 누르지 않는다
-    if (JSON.stringify(probe(id).names) !== JSON.stringify(seen)) throw new Error('누르기 직전에 이름이 바뀜. look을 다시 하세요');
+    if (JSON.stringify(told(el, t).names) !== JSON.stringify(seen)) throw new Error('누르기 직전에 이름이 바뀜. look을 다시 하세요');
     later(() => { expect(t); press(t, m, times); });
     return seen[0] || '';
   }

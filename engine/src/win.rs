@@ -238,9 +238,12 @@ pub fn send_key(w: Hwnd, vk: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 응답이 없는 창. 이런 창을 찍거나 펼치라고 하면 돌아오지 않을 수 있다.
+pub fn hung(w: Hwnd) -> bool { unsafe { IsHungAppWindow(h(w)) }.as_bool() }
+
 /// 최소화된 창을 쓰던 창들 뒤에 펼쳐 둔다. 최소화된 채로는 읽지도 찍지도 못한다.
 pub fn unfold(w: Hwnd) {
-    if own(w) || !unsafe { IsIconic(h(w)) }.as_bool() { return; }
+    if own(w) || !unsafe { IsIconic(h(w)) }.as_bool() || hung(w) { return; }
     unsafe {
         let _ = ShowWindow(h(w), SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(h(w), Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -335,18 +338,22 @@ pub fn foreground() -> Hwnd {
     unsafe { GetForegroundWindow().0 as Hwnd }
 }
 
-/// 지금 키보드 입력을 받을 창이 `pid`의 것인지.
-pub fn check_front(pid: u32) -> Result<(), String> {
-    let f = foreground();
-    if f != 0 && pid_of(f) == pid { return Ok(()); }
+/// `f`가 앞에 있으면 `w`가 키보드를 받는 셈인지: `w`이거나, `w`가 띄운 창이거나, 제목 없는 딸린 창. 같은 프로그램의 다른 창(다른 대화방, 다른 문서)은 아니다.
+fn stands_for(f: Hwnd, w: Hwnd) -> bool {
+    f != 0 && (f == w || pid_of(f) == pid_of(w) && (title(f).is_empty() || owners(f).contains(&w) || owners(w).contains(&f)))
+}
+
+/// 지금 키보드 입력이 `w`로 가는지.
+pub fn check_front(w: Hwnd) -> Result<(), String> {
+    if stands_for(foreground(), w) { return Ok(()); }
     Err("대상 창이 앞에 있지 않아 입력을 보내지 않음".into())
 }
 
 pub fn activate(w: Hwnd) -> Result<(), String> {
     if own(w) { return Err("창이 닫혔음".into()); }
-    let pid = pid_of(w);
     let min = unsafe { IsIconic(h(w)).as_bool() };
     if foreground() == w && !min { return Ok(()); }
+    if hung(w) { return Err(format!("앱이 응답하지 않음: {}", title(w))); }
     if min { let _ = unsafe { ShowWindow(h(w), SW_RESTORE) }; }
     for retry in [false, true] {
         if retry { crate::input::nudge(); }
@@ -354,7 +361,8 @@ pub fn activate(w: Hwnd) -> Result<(), String> {
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(400) {
             let f = foreground();
-            if f != 0 && (f == w || pid_of(f) == pid) {
+            // 딸린 창이 앞에 남는 앱도 있지만, 막 넘어오는 중일 수 있어 조금 기다려 본다
+            if f == w || t.elapsed() > Duration::from_millis(150) && stands_for(f, w) {
                 std::thread::sleep(Duration::from_millis(if min { 200 } else { 30 }));
                 return Ok(());
             }
@@ -381,7 +389,9 @@ pub fn guard_point(target: Hwnd, x: i32, y: i32) -> Result<(), String> {
         if w.is_invalid() { break; }
         let id = w.0 as Hwnd;
         let ex = unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) } as u32;
-        if pid_of(id) != pid && ex & WS_EX_TRANSPARENT.0 == 0 && shown(id) && hit(rect(id)) {
+        // 같은 프로그램의 것이라도 딸린 창이 아니면 다른 대화방이나 문서다
+        let other = pid_of(id) != pid || !stands_for(id, target);
+        if other && ex & WS_EX_TRANSPARENT.0 == 0 && shown(id) && hit(rect(id)) {
             return Err("다른 창이 그 자리를 덮고 있어 클릭하지 않음".into());
         }
         cur = unsafe { GetWindow(w, GW_HWNDPREV) };

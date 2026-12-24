@@ -200,11 +200,18 @@ fn main() -> Result<(), String> {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("config.json 오류: {e}"))?,
         Err(_) => setup(7940)?,
     };
-    let server = Server::http(("127.0.0.1", c.port)).map_err(|e| format!("{}번을 열 수 없음: {e}", c.port))?;
+    let open = |port| Server::http(("127.0.0.1", port)).map_err(|e| format!("{port}번을 열 수 없음: {e}"));
+    let mut server = open(c.port)?;
     let (c, turn) = (Arc::new(c), Arc::new(AtomicU64::new(0)));
-    for r in server.incoming_requests() {
-        let (c, turn) = (c.clone(), turn.clone());
-        std::thread::spawn(move || handle(&c, r, &turn));
+    loop {
+        for r in server.incoming_requests() {
+            let (c, turn) = (c.clone(), turn.clone());
+            std::thread::spawn(move || handle(&c, r, &turn));
+        }
+        // 접속 하나를 받다 실패해도 여기로 온다. 그대로 끝내면 다음에 로그인할 때까지 폰이 끊긴다
+        server = loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if let Ok(s) = open(c.port) { break s; }
+        };
     }
-    Ok(())
 }

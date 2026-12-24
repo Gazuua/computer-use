@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 use windows::Win32::Foundation::*;
 use windows::Win32::Security::Authorization::*;
@@ -86,7 +86,7 @@ fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, dro
             let phone = match Phone::load(phone) { None => "폰 등록 안 됨", Some(_) if desk.phone_near() => "폰 연결됨", Some(_) => "폰 끊김" };
             let chrome = if link.up() { "크롬 연결됨" } else { "크롬 연결 안 됨" };
  let droid = match (droid.known(), droid.up()) { (false, _) => String::new(), (_, false) => ", 폰 조작 끊김".into(), _ => format!(", 폰 조작 연결됨 {}", droid.about()["version"].as_str().unwrap_or_default()).trim_end().to_string() };
-            say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else { "" }))
+            say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else if NO_KEY.load(Ordering::SeqCst) { ", 긴급 정지 키 없음" } else { "" }))
         }
         Ok(Request::Wait { code, secs }) => (desk.wait(&code, Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })), vec![]),
         Ok(Request::Fetch { what }) => match desk.fetch(&what) { Ok(t) => say(true, t), Err(e) => say(false, e) },
@@ -110,10 +110,17 @@ fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, dro
     unsafe { let _ = DisconnectNamedPipe(pipe); }
 }
 
-fn hotkey(combo: String) {
+/// 긴급 정지 키를 쓸 수 없는지. 정지를 푸는 길도 이 키뿐이라 모르고 지나가면 안 된다.
+static NO_KEY: AtomicBool = AtomicBool::new(false);
+
+/// `desk`가 있으면 등록하지 못했을 때 폰에 알린다.
+fn hotkey(combo: String, desk: Option<Arc<Desk>>) {
     std::thread::spawn(move || unsafe {
-        let Ok((m, k)) = pc_engine::input::hotkey(&combo) else { return };
-        if RegisterHotKey(None, 1, m, k).is_err() { return; }
+        if !pc_engine::input::hotkey(&combo).is_ok_and(|(m, k)| RegisterHotKey(None, 1, m, k).is_ok()) {
+            NO_KEY.store(true, Ordering::SeqCst);
+            if let Some(d) = desk { d.tell("긴급 정지 키", &format!("{combo}를 쓸 수 없음. 다른 프로그램이 쓰거나 policy.toml에 잘못 적혀 있음"), false); }
+            return;
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_HOTKEY {
@@ -144,7 +151,7 @@ fn window(desk: Arc<Desk>, lanes: Arc<Lanes>, secs: u64) {
 fn ask(desk: &Desk, lanes: &Lanes, card: Card, secs: u64) {
     let body: serde_json::Value = serde_json::from_str(&card.body).unwrap_or_default();
     let facts: String = body["facts"].as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{f}\n")).collect();
-    let (text, title) = (HSTRING::from(format!("{}\n{}\n\n{facts}\n실행할까요?", card.what, card.place)), HSTRING::from(notice::ask_title(&card.code)));
+    let (text, title) = (HSTRING::from(format!("{}\n{}\n\n{facts}\n실행하려면 「확인」을 누르세요.", card.what, card.place)), HSTRING::from(notice::ask_title(&card.code)));
     let (tx, rx) = channel();
     let code = card.code.clone();
     notice::ask(&code, || {
@@ -154,16 +161,16 @@ fn ask(desk: &Desk, lanes: &Lanes, card: Card, secs: u64) {
         // u32::MAX는 제한 없음
         let ms = left.min(if secs == 0 { u64::MAX } else { secs * 1000 }).min(u32::MAX as u64) as u32;
         std::thread::spawn(move || {
-            // 예/아니요, 경고, 기본 단추는 "아니요", 항상 위
-            let _ = tx.send(unsafe { MessageBoxTimeoutW(0, text.as_ptr(), title.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000, 0, ms) });
+            // 확인/취소, 경고, 기본 단추는 「취소」, 항상 위. 예/아니요로 두면 다른 데 치던 y 한 글자로 승인된다
+            let _ = tx.send(unsafe { MessageBoxTimeoutW(0, text.as_ptr(), title.as_ptr(), 0x1 | 0x30 | 0x100 | 0x40000, 0, ms) });
         });
         true
     });
     loop {
         let code = code.clone();
         let req = match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(6) => Request::Approve { code, note: "(PC 승인 창에서 예)".into() },
-            Ok(7) => Request::Deny { code },
+            Ok(1) => Request::Approve { code, note: "(PC 승인 창에서 확인)".into() },
+            Ok(2) => Request::Deny { code },
             Ok(_) | Err(RecvTimeoutError::Disconnected) => return,
             Err(_) if desk.waiting(&code) => continue,
             Err(_) => {
@@ -181,13 +188,26 @@ fn running(names: &[&str]) -> bool {
     pc_engine::win::processes().iter().any(|(pid, n)| *pid != std::process::id() && names.iter().any(|x| n.eq_ignore_ascii_case(x)))
 }
 
-/// 관리자만 고칠 수 있는 폴더에 복사하고, 로그인할 때 관리자 권한으로 켜지게 등록한다.
+fn schtasks(args: &[&str]) -> Result<(), String> {
+    let o = std::process::Command::new("schtasks").args(args).output().map_err(|e| e.to_string())?;
+    if o.status.success() { Ok(()) } else { Err(format!("schtasks {} 실패", args[0])) }
+}
+
+const TASKS: [&str; 2] = ["pc-engine", "pc-relay"];
+
+/// 바꾸는 사이에 스케줄러가 옛것을 다시 켜지 않게 꺼 두고, 잘못되면 되돌린다.
 fn install() -> Result<(), String> {
+    for n in TASKS { let _ = schtasks(&["/Change", "/TN", n, "/DISABLE"]); }
+    let r = replace();
+    if r.is_err() { for n in TASKS { let _ = schtasks(&["/Change", "/TN", n, "/ENABLE"]); let _ = schtasks(&["/Run", "/TN", n]); } }
+    r
+}
+
+/// 관리자만 고칠 수 있는 폴더에 복사하고, 로그인할 때 관리자 권한으로 켜지게 등록한다.
+fn replace() -> Result<(), String> {
     let e = |e: std::io::Error| e.to_string();
     let from = std::env::current_exe().map_err(e)?.parent().map(PathBuf::from).unwrap_or_default();
     let to = PathBuf::from(std::env::var("ProgramFiles").map_err(|e| e.to_string())?).join("pc-engine");
-    let task = |args: &[&str]| std::process::Command::new("schtasks").args(args).output().map_err(e)
-        .and_then(|o| if o.status.success() { Ok(()) } else { Err(format!("schtasks {} 실패", args[0])) });
 
     // 켜짐/꺼짐이 바뀔 때까지 기다린다
     let wait = |names: &[&str], on: bool, secs: u64| {
@@ -195,9 +215,8 @@ fn install() -> Result<(), String> {
         while running(names) != on && std::time::Instant::now() < end { std::thread::sleep(Duration::from_millis(100)); }
         running(names) == on
     };
-    for n in ["pc-relay", "pc-engine"] { let _ = task(&["/End", "/TN", n]); }
+    for n in TASKS { let _ = schtasks(&["/End", "/TN", n]); }
     if !wait(&["pc-engine.exe", "pc-relay.exe"], false, 15) {
-        for n in ["pc-engine", "pc-relay"] { let _ = task(&["/Run", "/TN", n]); }
         return Err("켜져 있는 엔진이 꺼지지 않음. 시험이 돌고 있으면 끝난 뒤 다시 하세요".into());
     }
     std::fs::create_dir_all(&to).map_err(e)?;
@@ -231,7 +250,10 @@ fn install() -> Result<(), String> {
     let xml = |about: &str, level: &str, exe: &str| format!(r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>{about}</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger></Triggers>
+  <Triggers>
+    <TimeTrigger><Repetition><Interval>PT5M</Interval></Repetition><StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger>
+  </Triggers>
   <Principals><Principal id="A"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>{level}</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -246,12 +268,12 @@ fn install() -> Result<(), String> {
         let file = to.join("task.xml");
         let utf16: Vec<u8> = [0xFEFFu16].into_iter().chain(xml(about, level, &exe).encode_utf16()).flat_map(u16::to_le_bytes).collect();
         std::fs::write(&file, utf16).map_err(e)?;
-        let made = task(&["/Create", "/F", "/TN", name, "/XML", &file.to_string_lossy()]);
+        let made = schtasks(&["/Create", "/F", "/TN", name, "/XML", &file.to_string_lossy()]);
         let _ = std::fs::remove_file(&file);
         made?;
         let mut on = false;
         for _ in 0..5 {
-            task(&["/Run", "/TN", name])?;
+            schtasks(&["/Run", "/TN", name])?;
             if wait(&[&exe], true, 3) { on = true; break; }
         }
         if !on { return Err(format!("설치했지만 {name}이 켜지지 않음")); }
@@ -269,8 +291,28 @@ fn enroll(digits: &str, home: &std::path::Path, name: &str) -> Result<(), String
     std::fs::write(to, serde_json::to_vec(&p).unwrap()).map_err(|e| format!("등록 실패 (관리자 권한 필요): {e}"))
 }
 
+fn log_dir() -> PathBuf {
+    arg("--log").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("ProgramData").unwrap_or("C:\\ProgramData".into())).join("pc-engine\\log"))
+}
+
+/// 왜 꺼졌거나 잘못됐는지. 콘솔이 없어 적어 두지 않으면 사라진다.
+fn note(text: &str) {
+    let _ = std::fs::create_dir_all(log_dir());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_dir().join("engine.txt")) {
+        let _ = writeln!(f, "{} {}", pc_engine::clock::now(), pc_engine::worker::mask(&pc_engine::uia::squeeze(text, 300)));
+    }
+}
+
 fn main() -> Result<(), String> {
     if std::env::args().any(|a| a == "--install") { return install(); }
+    std::panic::set_hook(Box::new(|i| {
+        // 까닭에는 화면의 글이 섞일 수 있어 자리만 적는다
+        note(&format!("내부 오류 {}", i.location().map(|l| l.to_string()).unwrap_or_default()));
+    }));
+    run().inspect_err(|e| note(&format!("꺼짐: {e}")))
+}
+
+fn run() -> Result<(), String> {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let home = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
     if let Some(d) = arg("--phone") { return enroll(&d, &home, "phone.json"); }
@@ -281,8 +323,7 @@ fn main() -> Result<(), String> {
     let droid = Arc::new(Droid::new(arg("--droid-file").map(PathBuf::from).unwrap_or(home.join("droid.json"))));
     let hand = Arc::new(Hand::new(link.clone(), desk.clone()));
     let policy = Policy::load(&arg("--policy").map(PathBuf::from).unwrap_or(home.join("policy.toml")))?;
-    let log = arg("--log").map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("ProgramData").unwrap_or("C:\\ProgramData".into())).join("pc-engine\\log"));
+    let log = log_dir();
     let name = HSTRING::from(arg("--pipe").unwrap_or(pc_engine::PIPE.into()));
 
     let sid = my_sid().map_err(|e| e.to_string())?;
@@ -291,7 +332,7 @@ fn main() -> Result<(), String> {
     unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, 1, &mut sd, None) }.map_err(|e| e.to_string())?;
     let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
 
-    hotkey(policy.stop_key.clone());
+    hotkey(policy.stop_key.clone(), arg("--pipe").is_none().then(|| desk.clone()));
     let recents = Arc::default();
     let (lanes, pc_jobs, phone_jobs) = Lanes::new(desk.clone(), Arc::clone(&recents));
     let lanes = Arc::new(lanes);

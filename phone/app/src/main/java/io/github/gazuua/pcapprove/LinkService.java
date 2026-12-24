@@ -29,7 +29,6 @@ import java.net.URL;
  * - 못 닿으면 2 · 4 · 8 … 300초 뒤에 다시 · 네트워크가 바뀌거나 화면을 켜거나 앱을 열면 바로 (poke)
  * - 앱을 열면 걸어 둔 요청도 새로 건다 (PC 를 다시 켠 뒤 죽은 연결을 붙잡고 있지 않게)
  * - 폰이 자는 동안에도 다시 붙게 알람이 깨운다
- * agent_gateway 앱의 LinkService 에서 가져왔다
  */
 public class LinkService extends Service implements Runnable {
     /** ok 연결됨 · ts Tailscale 꺼짐 · pc PC 에 못 닿음 · wait 연결 중 (처음 · 폰이 인터넷에 없음) · eng 엔진 꺼짐 · off 꺼짐 */
@@ -108,6 +107,7 @@ public class LinkService extends Service implements Runnable {
         awake = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
+                if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) renew(60_000); // PC 가 갑자기 꺼졌던 것은 끊긴 줄 모른다
                 poke();
             }
         };
@@ -140,11 +140,7 @@ public class LinkService extends Service implements Runnable {
             wake.acquire(20_000); // 다시 붙는 동안 깨어 있게
             wakeUp();
         } else {
-            final HttpURLConnection c = cur;
-            if (ACT_FRESH.equals(a) && c != null && SystemClock.elapsedRealtime() - reqAt > 3_000) {
-                fresh = true;
-                new Thread(c::disconnect).start();
-            }
+            if (ACT_FRESH.equals(a)) renew(3_000);
             poke();
         }
         return START_STICKY;
@@ -195,6 +191,14 @@ public class LinkService extends Service implements Runnable {
         } catch (Exception e) {
             // 걸린 알람이 없다
         }
+    }
+
+    /** 건 지 ms 넘은 요청은 끊고 새로 건다 */
+    private void renew(long ms) {
+        final HttpURLConnection c = cur;
+        if (c == null || SystemClock.elapsedRealtime() - reqAt <= ms) return;
+        fresh = true;
+        new Thread(c::disconnect).start();
     }
 
     private void wakeUp() {

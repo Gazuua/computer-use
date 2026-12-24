@@ -38,7 +38,7 @@ pub fn asking(code: &str) -> bool { ask_window(code).is_some() }
 
 /// 승인 창을 닫는다. 누른 것으로 치지 않는다.
 pub fn close(code: &str) {
-    if let Some(w) = ask_window(code) { let _ = unsafe { PostMessageW(Some(w), WM_COMMAND, WPARAM(7), LPARAM(0)) }; }
+    if let Some(w) = ask_window(code) { let _ = unsafe { PostMessageW(Some(w), WM_COMMAND, WPARAM(2), LPARAM(0)) }; }
 }
 
 /// 승인 창을 띄우는 일. 앞에서 조작하는 중이면 끝날 때까지 기다리고, 창이 뜰 때까지 조작이 시작되지 않게 한다. `show`는 띄웠는지를 준다.

@@ -50,7 +50,10 @@ public class MainActivity extends Activity {
     private FrameLayout root;
     private WebView web;
     private volatile boolean front;
+    private static final long IDLE_MS = 5 * 60_000L; // 원격 화면을 켜 둔 채 내려놓으면 이만큼 뒤에 폰이 꺼지게 둔다
     private boolean asking, ready;
+    private int opening; // 원격 화면을 여는 차례. 여는 중에 그만두면 올라간다
+    private final Runnable idle = () -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     private String want = ""; // 알림의 「승인」으로 열렸다: 그 번호가 오면 바로 지문 창
     private String wantHand = ""; // 「직접 할 일」 알림으로 열렸다: 화면이 준비되면 그 일을 연다
 
@@ -171,7 +174,7 @@ public class MainActivity extends Activity {
     }
 
     private void redraw() {
-        if (isDestroyed()) return;
+        if (isDestroyed() || !front) return; // 앞에 오면 onResume 이 다시 그린다
         js("window.pcChanged&&pcChanged()");
         Intent install = front ? Updater.confirm(this) : null;
         if (install != null) go(install);
@@ -194,7 +197,18 @@ public class MainActivity extends Activity {
         boolean on = Remote.now != null;
         int f = WindowManager.LayoutParams.FLAG_SECURE | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
         getWindow().setFlags(on ? f : 0, f);
+        root.removeCallbacks(idle);
+        if (on) root.postDelayed(idle, IDLE_MS);
         js("window.pcHand&&pcHand(" + on + "," + JSONObject.quote(why) + ")");
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (Remote.now == null) return;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        root.removeCallbacks(idle);
+        root.postDelayed(idle, IDLE_MS);
     }
 
     /** code 가 비면 내가 여는 것: PC 에 번호부터 받는다 · w h 는 그림이 들어갈 자리 */
@@ -204,6 +218,7 @@ public class MainActivity extends Activity {
             return;
         }
         asking = true;
+        final int turn = ++opening;
         new Thread(() -> {
             Remote r = null;
             JSONObject card = code.isEmpty() ? null : Board.hand();
@@ -222,6 +237,7 @@ public class MainActivity extends Activity {
             final JSONObject ask = card;
             final String no = why;
             runOnUiThread(() -> {
+                if (turn != opening) return; // 그새 그만뒀다
                 if (to == null || isDestroyed()) {
                     asking = false;
                     handChanged(no);
@@ -239,11 +255,23 @@ public class MainActivity extends Activity {
                         }
                         if (fail.isEmpty()) Notices.cancel(this, to.code);
                         final String t = fail;
-                        runOnUiThread(() -> handChanged(t));
+                        runOnUiThread(() -> {
+                            if (turn == opening) handChanged(t);
+                            else if (t.isEmpty()) end(to, false);
+                        });
                     }).start();
                 });
             });
         }).start();
+    }
+
+    private static void end(Remote r, boolean ok) {
+        try {
+            r.send(new JSONObject().put("t", "end").put("ok", ok), null);
+        } catch (Exception e) {
+            // 못 보내면 PC 가 3분 뒤 스스로 끝낸다
+        }
+        r.close();
     }
 
     private void toast(String text) {
@@ -428,7 +456,7 @@ public class MainActivity extends Activity {
                     if (got != null) {
                         code = 200;
                         b = got;
-                    } else runOnUiThread(() -> handChanged(""));
+                    } else if (!r.mine) runOnUiThread(() -> handChanged("PC에서 끝남"));
                 } catch (Exception e) {
                     code = 503;
                 }
@@ -500,15 +528,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void handEnd(boolean ok) {
-            Remote r = Remote.now;
-            if (r == null) return;
-            try {
-                r.send(new JSONObject().put("t", "end").put("ok", ok), null);
-            } catch (Exception e) {
-                // 못 보내면 PC 가 3분 뒤 스스로 끝낸다
-            }
-            r.close();
-            runOnUiThread(() -> handChanged(""));
+            runOnUiThread(() -> {
+                Remote r = Remote.now;
+                if (r != null) end(r, ok);
+                else { // 아직 여는 중
+                    opening++;
+                    asking = false;
+                }
+                handChanged("");
+            });
         }
 
         @JavascriptInterface

@@ -42,7 +42,7 @@ const world = {
   nodes() {
     if (this.bank) return [{ i: 1, c: 'View', b: [0, 0, 1080, 2316], f: 'c' }];
     const edit = (i, h, y, f = '') => ({ i, p: 0, c: 'EditText', h, t: f.includes('P') ? undefined : this.text[i] || undefined, b: [0, y, 1000, y + 80], f: 'cE' + f + (this.focus === i ? 'f' : '') });
-    const btn = (i, t, y, f = '') => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' + f });
+    const btn = (i, t, y, f = '') => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' + f + (this.focus === i ? 'f' : '') });
     const box = { i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' };
     const words = (i, t, y) => ({ i, p: 0, c: 'TextView', t, b: [0, y, 1000, y + 40], f: '' });
     if (this.at === 'home') return [box, btn(2, '가게', 100)];
@@ -199,6 +199,15 @@ try {
   // 승인
   o = (await go({ click: [250, 120], in: 'phone' })).out;
   check('좌표로 눌러도 결제는 승인', o.includes('승인 필요') && world.paid === 0, o);
+  for (const [name, s] of [['길게 누르기', { right: 'button "결제하기"' }], ['끌기', { drag: 'button "결제하기"', to: 'button "결제하기"' }], ['두 번 누르기', { double: 'button "결제하기"' }]]) {
+    const n = world.log.length;
+    o = (await go(s)).out;
+    check(`${name}도 승인`, o.includes('승인 필요') && !world.log.slice(n).some((l) => ['touch', 'act'].includes(l)), o);
+  }
+  world.focus = 23; world.key = '';
+  o = (await go({ key: 'enter', in: 'phone' })).out;
+  check('초점이 결제 단추에 있으면 Enter도 승인', o.includes('승인 필요') && world.key === '', o);
+  world.focus = 0;
   o = (await go({ click: 'button "결제하기"' })).out;
   check('무엇을 누구에게 얼마인지 보임', o.includes('폰 · 가게') && o.includes('받는 분: 김철수') && o.includes('12,000원'), o);
   let code = o.match(/\[(\w{4})\]/)[1];

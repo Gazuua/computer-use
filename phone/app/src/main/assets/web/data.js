@@ -78,7 +78,7 @@ const Data = (() => {
   function rows() {
     if (!open.rows) return [none(err || '읽는 중')];
     const out = [];
-    if (undo) out.push($('section', 'card', $('div', 'warn', $('span', 's', '지움'), btn('btn', () => gone(undo, false), '되돌리기'))));
+    if (undo) out.push($('section', 'card undo', $('div', 'warn', $('span', 's', '지움'), btn('btn', () => gone(undo, false), '되돌리기'))));
     if (!open.rows.length) return [...out, none('비어 있음')];
     const chip = (i, name) => btn('btn chip' + (by === i ? ' on' : ''), () => { if (by === i) down = !down; else { by = i; down = i < 0; } draw(); }, by === i ? `${name} ${down ? '↓' : '↑'}` : name);
     out.push($('div', 'chips', chip(-1, '최근'), ...open.cols.map((c, i) => chip(i, c))));

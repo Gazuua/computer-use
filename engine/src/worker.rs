@@ -1,5 +1,6 @@
 //! 요청을 순서대로 처리한다. PC와 폰에 하나씩 있고, 저마다 한 번에 하나만 한다.
 mod behind;
+mod consent;
 mod droid;
 mod hand;
 mod photo;
@@ -16,10 +17,11 @@ use crate::input;
 use crate::lane::{Each, Job, Lane, Recents, is_phone};
 use crate::phone::{Phone, random_hex};
 use crate::pick::Pick;
-use crate::policy::{Gate, Policy, wipes_disk};
+use crate::policy::{Gate, Policy, To, is_secret, strictest, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
-use crate::uia::{El, Uia, squeeze};
+use crate::uia::{El, Told, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
+use consent::{Consent, Pending, facts, is_money, new_code, presses};
 use photo::View;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -34,6 +36,8 @@ pub static STOP: AtomicBool = AtomicBool::new(false);
 const LOOK_LINES: usize = 300;
 const DIFF_LINES: usize = 60;
 const TERM_LINES: usize = 400;
+
+const OWN: &str = "비밀번호 · 카드번호 같은 칸은 사용자가 직접 입력해야 함";
 
 type R<T> = Result<T, String>;
 
@@ -61,7 +65,8 @@ struct Mine {
     seen: HashMap<Hwnd, HashMap<u32, String>>,
     /// 터미널에서 마지막으로 읽은 화면
     terms: HashMap<u32, Vec<String>>,
-    scale: HashMap<Hwnd, f64>,
+    /// 찍은 그림의 배율과 그때 창의 크기
+    scale: HashMap<Hwnd, (f64, (i32, i32))>,
     /// 이번 do를 시작할 때 있던 창들
     before: HashSet<Hwnd>,
     /// 마지막으로 사진에서 읽어 보여 준 창과 그 안의 것
@@ -114,69 +119,15 @@ pub struct Worker {
     pending: Option<Pending>,
     /// 받은 승인. 한 번 쓰면 없어진다
     granted: Option<Consent>,
+    /// 승인받아 지금 하는 중인 것
+    doing: Option<Card>,
 }
 
-/// 무엇을 승인받는지. 화면에 있던 금액과 받는 사람까지 같아야 같은 승인으로 본다.
-#[derive(Clone, PartialEq)]
-struct Consent { what: String, place: String, facts: Vec<String> }
-
-/// `who`는 이 일을 시킨 세션. 승인은 다른 곳(폰, PC 화면)에서 올 수 있다.
-struct Pending { card: Card, need: Consent, steps: Vec<Step>, who: String }
-
-/// 승인 화면에 보여 줄 줄 수. 넘치면 몇 개가 더 있는지 적는다.
-const FACTS: usize = 30;
-
-/// 그 자리를 품은, 이름이 있는 가장 작은 요소.
-fn top(els: Vec<(u32, El)>, x: i32, y: i32) -> Option<El> {
-    els.into_iter().map(|(_, e)| e)
-        .filter(|e| e.useful(false) && !e.name.is_empty() && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
+/// 그 자리를 품은 가장 작은 요소.
+fn top(els: &[(u32, El)], x: i32, y: i32, ok: impl Fn(&El) -> bool) -> Option<&El> {
+    els.iter().map(|(_, e)| e)
+        .filter(|e| e.useful(false) && ok(e) && x >= e.rect.left && x < e.rect.right && y >= e.rect.top && y < e.rect.bottom)
         .min_by_key(|e| (e.rect.right - e.rect.left) as i64 * (e.rect.bottom - e.rect.top) as i64)
-}
-
-/// 금액, 그리고 누구에게·무엇을 사는지 적힌 줄만 고른다. 이름표만 있는 줄은 다음 줄과 잇는다.
-fn facts(lines: &[String]) -> Vec<String> {
-    const LABEL: [&str; 9] = ["받는", "받으실", "예금주", "수취인", "입금", "수수료", "계좌", "상품명", "주문상품"];
-    let mut out: Vec<String> = vec![];
-    let mut i = 0;
-    while i < lines.len() {
-        let l = &lines[i];
-        let label = LABEL.iter().any(|w| l.contains(w));
-        let bare = label && l.chars().count() <= 12 && !l.contains(": ") && !l.chars().any(|c| c.is_ascii_digit());
-        let count = l.contains("수량") && l.chars().any(|c| c.is_ascii_digit()) && l.chars().count() <= 30;
-        let line = match lines.get(i + 1) {
-            _ if count && i > 0 && !is_money(&lines[i - 1]) => format!("상품: {} ({l})", lines[i - 1]),
-            Some(next) if bare => { i += 1; format!("{l}: {next}") }
-            // 표처럼 금액만 따로 있으면 앞의 이름표와 잇는다
-            _ if is_amount(l) && i > 0 && is_label(&lines[i - 1]) => format!("{}: {l}", lines[i - 1]),
-            _ if label || is_money(l) => l.clone(),
-            _ => { i += 1; continue }
-        };
-        if !out.contains(&line) { out.push(line); }
-        i += 1;
-    }
-    // 폰에서 먼저 보여야 하는 것: 무엇을·누구에게, 모두 얼마
-    let first = |l: &String| if ["상품: ", "받는", "받으실", "예금주", "수취인"].iter().any(|w| l.starts_with(w)) { 0 } else if ["총 결제", "최종 결제", "결제 금액", "결제금액", "합계"].iter().any(|w| l.contains(w)) && is_money(l) { 1 } else { 2 };
-    out.sort_by_key(first);
-    out
-}
-
-fn is_money(line: &str) -> bool {
-    line.chars().any(|c| c.is_ascii_digit()) && ["원", "₩", "$", "KRW", "USD"].iter().any(|m| line.contains(m))
-}
-
-/// "12,900원"처럼 금액뿐인 줄.
-fn is_amount(line: &str) -> bool {
-    is_money(line) && line.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "원₩$,.+-−KRWUSD".contains(c))
-}
-
-fn is_label(line: &str) -> bool {
-    line.chars().count() <= 16 && !line.contains(':') && !line.chars().any(|c| c.is_ascii_digit())
-}
-
-fn new_code() -> String {
-    let mut n = u64::from_str_radix(&random_hex(8), 16).unwrap_or(0) as usize;
-    let set = b"abcdefghjkmnpqrstuvwxyz23456789";
-    (0..4).map(|_| { let c = set[n % set.len()] as char; n /= set.len(); c }).collect()
 }
 
 enum Spot { El(Box<El>), At(Hwnd, i32, i32), Pic(Hwnd, Box<droid::Item>) }
@@ -204,13 +155,16 @@ fn check_typed(typed: &str, now: &str) -> R<()> {
 }
 
 /// 기록에 계좌·카드·전화번호가 남지 않게 한다.
-fn mask(s: &str) -> String {
+pub fn mask(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
+    let digit = |i: usize| c.get(i).is_some_and(char::is_ascii_digit);
+    // 1234 5678처럼 띄어 쓴 카드번호. 한두 자리 숫자가 이어진 것은 번호가 아니다
+    let gap = |j: usize| c[j] == ' ' && j >= 3 && (1..=3).all(|k| digit(j - k)) && (1..=3).all(|k| digit(j + k));
     let mut out = String::new();
     let mut i = 0;
     while i < c.len() {
         let mut j = i;
-        while j < c.len() && (c[j].is_ascii_digit() || (c[j] == '-' && j > i)) { j += 1; }
+        while j < c.len() && (digit(j) || j > i && (c[j] == '-' || gap(j))) { j += 1; }
         if c[i..j].iter().filter(|x| x.is_ascii_digit()).count() >= 5 { out += "***"; i = j; }
         else { out.push(c[i]); i += 1; }
     }
@@ -229,7 +183,7 @@ impl Worker {
             lane, pol: s.pol, desk: s.desk, link: s.link, hand: s.hand, web: web::Web::default(), link_phone: s.droid, mob: droid::Mob::default(), phone: s.phone, uia: (lane == Lane::Pc).then(Uia::new).transpose()?, log: s.log, recents: s.recents,
             who: String::new(), me: Mine::default(), others: Each::default(), wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             pics: HashMap::new(), pic_refs: HashMap::new(), taken: vec![], named: None,
-            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, opening: false, skip: vec![], wanted: None, pending: None, granted: None,
+            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, opening: false, skip: vec![], wanted: None, pending: None, granted: None, doing: None,
         })
     }
 
@@ -241,6 +195,7 @@ impl Worker {
             let _ = j.back.send(r.unwrap_or_else(|_| {
                 self.leave_front();
                 (self.granted, self.wanted, self.patience, self.skip) = (None, None, None, vec![]);
+                if let Some(c) = self.doing.take() { self.desk.done(c, "실패", false, "엔진 내부 오류".into()); }
                 (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![])
             }));
         }
@@ -412,7 +367,8 @@ impl Worker {
         let w = self.window(spec)?;
         win::unfold(w);
         let s = crate::shot::take(w, max.clamp(200, 2576))?;
-        self.me.scale.insert(w, s.scale);
+        let r = win::rect(w);
+        self.me.scale.insert(w, (s.scale, (r.right - r.left, r.bottom - r.top)));
         self.me.cur = Some(w);
         Ok((format!("w{} {}x{}", self.win_id(w), s.w, s.h), s.png))
     }
@@ -549,8 +505,9 @@ impl Worker {
             }
             Target::At([x, y]) => {
                 let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("좌표를 쓸 때는 in에 창을 적으세요")? };
-                let s = self.me.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
+                let (s, size) = self.me.scale.get(&w).copied().ok_or("좌표를 쓰기 전에 shot을 먼저 하세요")?;
                 let r = win::rect(w);
+                if size != (r.right - r.left, r.bottom - r.top) { return Err("찍은 뒤에 창 크기가 바뀜. shot을 다시 하세요".into()); }
                 Ok(Spot::At(w, r.left + (*x as f64 / s) as i32, r.top + (*y as f64 / s) as i32))
             }
         }
@@ -559,7 +516,7 @@ impl Worker {
     fn el(&mut self, r: &str, within: &Option<String>) -> R<El> {
         const FLAT: &str = "사진에서 읽은 것이라 글을 바로 넣을 수 없음. 눌러서 고른 뒤 type을 쓰세요";
         if let Some(p) = Pick::parse(r) { return match self.find_spot(&p, r, within)? { Spot::El(e) => Ok(*e), _ => Err(FLAT.into()) }; }
-        let n: u32 = r.strip_prefix('e').and_then(|n| n.parse().ok()).ok_or_else(|| format!("요소 번호가 아님: {r}"))?;
+        let n: u32 = r.strip_prefix('e').and_then(|n| n.parse().ok()).ok_or_else(|| format!("요소 번호가 아님: \"{r}\". look에 보이는 e12나, button \"이름\" 모양으로 적으세요"))?;
         if self.pics.contains_key(&n) { return Err(FLAT.into()); }
         self.els.get(&n).cloned().ok_or_else(|| format!("{r}를 모름. look을 다시 하세요"))
     }
@@ -572,176 +529,19 @@ impl Worker {
         }
     }
 
-    /// 누를 것의 이름. 좌표로 누를 때는 그 자리에 있던 가장 작은 요소.
-    fn name_at(&mut self, s: &Spot) -> String {
-        match s {
-            Spot::El(e) if matches!(e.kind_name(), "edit" | "doc") => String::new(),
-            Spot::El(e) => e.name.clone(),
-            Spot::Pic(_, e) => e.name.clone(),
-            Spot::At(w, x, y) => self.under(*w, *x, *y).map(|e| e.name).unwrap_or_default(),
+    /// 그 자리를 누르면 눌리는 것의 이름들. 이름 없는 단추일 수도 있어 눌리는 것과 이름 있는 것을 함께 본다.
+    fn told_at(&self, els: &[(u32, El)], x: i32, y: i32) -> R<Told> {
+        let mut out = Told::default();
+        for e in [top(els, x, y, |e| !e.name.is_empty()), top(els, x, y, |e| e.acts)].into_iter().flatten() {
+            let t = self.uia()?.told(e)?;
+            out.button |= t.button;
+            for n in t.names { if !out.names.contains(&n) { out.names.push(n); } }
         }
+        Ok(out)
     }
 
     /// 그 자리에 있는 것. look 없이 shot만 보고 누를 수도 있어 지금 읽어서 본다.
-    fn under(&mut self, w: Hwnd, x: i32, y: i32) -> Option<El> { top(self.read(w).ok()?, x, y) }
-
-    fn gate(&mut self, name: &str, w: Hwnd) -> R<()> {
-        let n = name.split('(').next().unwrap_or("").trim().to_lowercase();
-        if ["시작", "확인", "포맷", "start", "ok", "format"].contains(&n.as_str()) && self.format_window(w, name) {
-            return self.ask(&format!("디스크 포맷: {}", win::title(w)), w);
-        }
-        match self.pol.gate(name) {
-            Gate::Free => Ok(()),
-            Gate::UserOnly => Err(format!("\"{name}\"은(는) 사용자가 직접 눌러야 함")),
-            Gate::Ask => self.ask(name, w),
-        }
-    }
-
-    /// 지금 Enter를 치면 디스크를 지우는 명령이 실행되는지. `more`는 이제 칠 글.
-    fn gate_command(&mut self, w: Hwnd, more: &str) -> R<()> {
-        if !self.pol.ask_format { return Ok(()); }
-        let typed = if self.typed.0 == w { self.typed.1.as_str() } else { "" };
-        let mut lines = vec![format!("{typed}{more}")];
-        // 위쪽 화살표로 부른 명령이나 사용자가 쳐 둔 것은 화면에만 있다
-        let term = win::is_terminal(w);
-        if term { sleep(60); }
-        for t in if term { self.uia()?.read(w).unwrap_or_default() } else { vec![] }.into_iter().filter_map(|e| e.screen) {
-            let Some(last) = t.last() else { continue };
-            lines.push(format!("{last}{more}"));
-            // 긴 명령은 다음 줄로 넘어간다
-            if let [.., up, _] = t.as_slice() && up.chars().count() >= 60 { lines.push(format!("{up}{last}{more}")); }
-            if last.trim_start().to_lowercase().starts_with("diskpart>") { lines.push(format!("DISKPART> {typed}{more}")); }
-        }
-        match lines.iter().flat_map(|l| l.lines()).find_map(wipes_disk) {
-            Some(c) => self.ask(&format!("디스크 포맷: {}", squeeze(&c, 200)), w),
-            None => Ok(()),
-        }
-    }
-
-    /// 줄바꿈이 든 글을 넣기 전에.
-    fn gate_lines(&mut self, w: Hwnd, text: &str) -> R<()> {
-        if text.contains('\n') && self.pol.asks_key(&exe(w), "enter") { self.ask("줄바꿈이 든 글 입력 (Enter로 발송될 수 있음)", w)?; }
-        if text.contains(['\n', '\r']) { self.gate_command(w, text)?; }
-        Ok(())
-    }
-
-    /// 키를 누르기 전에. `name`은 그 키를 받을 요소.
-    fn gate_key(&mut self, w: Hwnd, combo: &str, name: &str) -> R<()> {
-        let c = combo.to_lowercase();
-        if self.pol.asks_key(&exe(w), &c) { self.ask(&format!("{combo} · {name}"), w)?; }
-        else if matches!(c.as_str(), "enter" | "return" | "space") { self.gate(name, w)?; }
-        let enter = is_enter(&c);
-        if enter { self.gate_command(w, "")?; }
-        // 포맷 창에서는 Enter나 Alt+S로도 시작된다
-        if (enter || c.starts_with("alt+") && c != "alt+f4") && self.format_window(w, "") { self.ask(&format!("디스크 포맷: {}", win::title(w)), w)?; }
-        Ok(())
-    }
-
-    /// 드라이브를 포맷하는 창인지. 탐색기·디스크 관리의 「포맷 …」 창과 설정의 포맷 확인.
-    fn format_window(&self, w: Hwnd, name: &str) -> bool {
-        if !self.pol.ask_format { return false; }
-        let is = |s: &str| { let s = s.trim().to_lowercase(); ["포맷", "format"].iter().any(|k| s == *k || s.starts_with(&format!("{k} ")) || s.starts_with(&format!("{k}("))) };
-        if !is(&win::title(w)) && !is(name) { return false; }
-        // 파일 시스템을 고르는 칸이 있어야 포맷 창이다. 끝났다는 알림 창에는 없다
-        let els = self.uia().and_then(|u| u.read(w)).unwrap_or_default();
-        els.iter().any(|e| e.kind_name() == "combo") && (is(&win::title(w)) || els.iter().any(|e| e.kind_name() == "button" && ["취소", "cancel"].contains(&e.name.to_lowercase().as_str())))
-    }
-
-    fn hold(&mut self, need: Consent, steps: &[Step]) -> String {
-        let code = new_code();
-        let mut shown: Vec<String> = need.facts.iter().take(FACTS).cloned().collect();
-        if need.facts.len() > FACTS { shown.push(format!("그 밖에 {}줄", need.facts.len() - FACTS)); }
-        let until = if self.pol.approve_minutes == 0 { 0 } else { now_ms() + self.pol.approve_minutes * 60_000 };
-        // 한 번 쓴 서명을 다시 쓸 수 없게 매번 다른 값을 넣는다
-        let body = serde_json::json!({
-            "code": code, "nonce": random_hex(16), "what": need.what, "place": need.place, "facts": shown, "until": until,
-        }).to_string();
-        let mut text = format!("승인 필요 [{code}]\n  {}\n  {}", need.what, need.place);
-        for f in &shown { text += &format!("\n  - {f}"); }
-        if Phone::load(&self.phone).is_some() {
-            text += &format!("\n  폰 앱에 요청을 보냄{}. 결과: wait {code}", if self.desk.phone_near() { "" } else { " (지금은 폰이 연결돼 있지 않음)" });
-        }
-        text += &format!("\n  사용자가 대화에서 승인하면: approve {code} \"사용자가 한 말\"");
-        let card = Card { lane: self.lane, code, what: need.what.clone(), place: need.place.clone(), body, until };
-        self.desk.open(card.clone());
-        self.pending = Some(Pending { card, need, steps: steps.to_vec(), who: self.who.clone() });
-        text
-    }
-
-    fn drop_pending(&mut self, end: &str, why: &str) {
-        if let Some(p) = self.pending.take() && let Some(c) = self.desk.take(&p.card.code) {
-            self.desk.done(c, end, false, why.into());
-        }
-    }
-
-    /// 번호는 한 번만 쓸 수 있다. 틀리거나 지난 번호면 아무것도 실행하지 않는다.
-    fn claim(&mut self, code: &str) -> R<Pending> {
-        if self.pending.as_ref().is_none_or(|p| p.card.code != code) {
-            return Err("그 번호로 기다리는 동작이 없음. 다른 조작을 했거나 이미 쓴 번호".into());
-        }
-        let p = self.pending.take().ok_or("기다리는 동작이 없음")?;
-        self.desk.take(code).ok_or("승인 번호가 만료됨. 다시 요청하세요")?;
-        Ok(p)
-    }
-
-    fn approve(&mut self, code: &str, note: &str) -> R<Pending> {
-        if note.trim().is_empty() { return Err("사용자가 한 말을 함께 적으세요".into()); }
-        let p = self.claim(code)?;
-        self.record("approve", &Ok(format!("{} | {} | 사용자: {}", p.need.what, p.need.place, squeeze(note, 200))));
-        Ok(p)
-    }
-
-    /// 서명이 틀리면 요청을 그대로 둔다. 남이 틀린 서명을 보내 요청을 없앨 수 없게.
-    fn sign(&mut self, code: &str, sig: &str) -> R<Pending> {
-        let phone = Phone::load(&self.phone).ok_or("등록된 폰이 없음")?;
-        let p = self.pending.as_ref().filter(|p| p.card.code == code).ok_or("이미 끝난 요청")?;
-        if !phone.signed(&p.card.body, sig) {
-            self.record("sign", &Err("서명이 맞지 않음".into()));
-            return Err("서명이 맞지 않음".into());
-        }
-        let p = self.claim(code)?;
-        self.record("sign", &Ok(format!("{} | {} | 폰: {}", p.need.what, p.need.place, phone.name)));
-        Ok(p)
-    }
-
-    fn go(&mut self, p: Pending) -> Response {
-        self.enter(&p.who);
-        if self.lane == Lane::Pc && self.pol.ask_window {
-            // PC의 승인 창이 버튼을 가리고 있을 수 있다. 닫히고 손이 마우스에서 떨어질 틈을 준다
-            for _ in 0..40 {
-                if !crate::notice::asking(&p.card.code) { break; }
-                sleep(25);
-            }
-            sleep(300);
-        }
-        self.granted = Some(p.need);
-        let r = self.run(&p.steps, 0, true);
-        let end = if r.ok { "승인" } else if self.pending.is_some() { "다시 확인" } else { "실패" };
-        self.desk.done(p.card, end, r.ok, r.text.clone());
-        r
-    }
-
-    fn ask(&mut self, what: &str, w: Hwnd) -> R<()> {
-        let v = self.view(self.me.cur.unwrap_or(w), false).unwrap_or(View { els: vec![], pics: None });
-        let photo = !v.items().is_empty();
-        let mut lines: Vec<String> = v.els.iter()
-            .filter(|(_, e)| e.useful(false) && !e.password && (e.kind_name() != "button" || is_money(&e.name)))
-            .map(|(_, e)| match &e.value {
-                Some(v) if !v.is_empty() && *v != e.name => format!("{}: {v}", e.name),
-                _ => e.name.clone(),
-            })
-            .map(|l| squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty()).collect();
-        lines.extend(v.items().iter().map(|(_, e)| squeeze(&photo::mended(e), 120)).filter(|l| !l.is_empty()));
-        let place = format!("{} · {}{}", exe(w).trim_end_matches(".exe"), win::title(w), if photo { " (사진에서 읽음)" } else { "" });
-        self.consent(Consent { what: what.into(), place, facts: facts(&lines) })
-    }
-
-    fn consent(&mut self, need: Consent) -> R<()> {
-        // 승인받은 뒤 버튼·창·금액·받는 사람이 달라졌으면 다시 묻는다
-        if self.granted.take().is_some_and(|g| g == need) { return Ok(()); }
-        self.wanted = Some(need);
-        Err("승인 필요".into())
-    }
+    fn under(&mut self, w: Hwnd, x: i32, y: i32) -> Option<El> { top(&self.read(w).ok()?, x, y, |e| !e.name.is_empty()).cloned() }
 
     fn target(&mut self, w: Hwnd) {
         // 메뉴 같은 임시 창은 본 창을 그대로 대상으로 둔다
@@ -765,8 +565,8 @@ impl Worker {
         Ok(())
     }
 
-    /// 키보드를 받을 창을 앞에 두고, 비밀번호 칸이면 멈춘다. 포커스가 있는 요소의 이름을 돌려준다.
-    fn keyboard(&mut self, within: &Option<String>) -> R<(Hwnd, String)> {
+    /// 키보드를 받을 창을 앞에 두고, 비밀번호 칸이면 멈춘다. 무엇이 받을지 돌려준다.
+    fn keyboard(&mut self, within: &Option<String>) -> R<(Hwnd, Told)> {
         let w = match within { Some(s) => self.window(s)?, None => self.me.cur.ok_or("어느 창인지 in에 적으세요")? };
         self.me.cur = Some(w);
         let aim = self.me.aim.take().filter(|a| a.hwnd == w);
@@ -774,10 +574,10 @@ impl Worker {
         win::activate(w)?;
         // 뒤에서 고른 칸이면 이제 진짜로 그 칸에 초점을 둔다
         if let Some(e) = aim { self.focus_on(&e)?; }
-        win::check_front(win::pid_of(w))?;
-        let (name, password) = self.uia()?.focused().unwrap_or_default();
-        if password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
-        Ok((w, name))
+        win::check_front(w)?;
+        let to = self.uia()?.focused(w);
+        if to.as_ref().is_some_and(|f| f.password) { return Err(OWN.into()); }
+        Ok((w, to.map(|f| f.told).unwrap_or_default()))
     }
 
     fn focus_on(&self, e: &El) -> R<()> {
@@ -798,9 +598,9 @@ impl Worker {
             let Some(t) = t else { continue };
             let mut spot = self.spot(t, &s.r#in)?;
             let seen = self.photo_under(&mut spot)?;
-            let name = match &seen { Ok(e) => e.name.clone(), Err(n) => n.clone() };
+            let name = match &seen { Ok(e) => e.name.clone(), Err(t) => t.names.first().cloned().unwrap_or_default() };
             let w = match &spot { Spot::El(e) => e.hwnd, Spot::At(w, ..) | Spot::Pic(w, _) => *w };
-            match &seen { Ok(e) => self.photo_gate(&e.names, w)?, Err(n) => self.gate(n, w)? }
+            match &seen { Ok(e) => self.photo_gate(&e.names, w)?, Err(t) => self.gate(t, w)? }
             if let Some(n) = &s.r#as { if seen.is_err() { return Err(photo::NO_AS.into()); } let (_, x, y) = self.locate(&spot)?; self.photo_name(w, n, (x, y))?; }
             self.target(w);
             if let Spot::El(e) = &spot && !s.mouse && !right {
@@ -823,8 +623,10 @@ impl Worker {
         }
         if let Some(t) = &s.drag {
             let (mut from, to) = (self.spot(t, &s.r#in)?, self.spot(s.to.as_ref().ok_or("drag에는 to가 필요함")?, &s.r#in)?);
-            // 밀어서 결제하는 단추도 있다
-            if let Ok(e) = self.photo_under(&mut from)? { let (w, ..) = self.locate(&from)?; self.photo_gate(&e.names, w)?; }
+            // 밀어서 결제하는 단추도 있고, 제자리에서 끌면 누르는 것과 같다
+            let seen = self.photo_under(&mut from)?;
+            let w = self.locate(&from)?.0;
+            match seen { Ok(e) => self.photo_gate(&e.names, w)?, Err(t) => self.gate(&t, w)? }
             let ((w, x, y), (w2, x2, y2)) = (self.locate(&from)?, self.locate(&to)?);
             self.target(w);
             self.point(w, x, y)?;
@@ -850,7 +652,7 @@ impl Worker {
         if let Some(r) = &s.set {
             let e = self.el(r, &s.r#in)?;
             let text = s.text.as_deref().ok_or("set에는 text가 필요함")?;
-            if e.password { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
+            if e.password { return Err(OWN.into()); }
             self.target(e.hwnd);
             let was = e.value_now();
             e.set(text)?;
@@ -865,7 +667,7 @@ impl Worker {
         if let Some(text) = &s.r#type {
             let mut within = s.r#in.clone();
             let into = s.into.as_ref().map(|r| self.el(r, &s.r#in)).transpose()?;
-            if into.as_ref().is_some_and(|e| e.password) { return Err("비밀번호 칸은 사용자가 직접 입력해야 함".into()); }
+            if into.as_ref().is_some_and(|e| e.password) { return Err(OWN.into()); }
             if let Some(r) = self.type_behind(s, into.as_ref(), text) { return r; }
             if let Some(e) = &into {
                 self.target(e.hwnd);
@@ -875,14 +677,15 @@ impl Worker {
                 self.focus_on(e)?;
                 within = None;
             }
-            let (w, _) = self.keyboard(&within)?;
-            if text.contains(['\n', '\r']) { self.gate_lines(w, text)?; win::activate(w)?; }
+            let (w, to) = self.keyboard(&within)?;
+            // 초점이 단추에 있으면 띄어쓰기와 줄바꿈이 그것을 누른다
+            if to.button { self.gate(&to, w)?; }
+            if text.contains(['\n', '\r']) { self.gate_lines(w, text, &to)?; win::activate(w)?; }
             if self.typed.0 != w { self.typed = (w, String::new()); }
-            let pid = win::pid_of(w);
             let chars: Vec<char> = text.chars().collect();
             // 한꺼번에 보내면 글자가 바뀌어 들어가는 앱이 있어 한 자씩 보낸다 (카카오톡)
             for (i, c) in chars.iter().enumerate() {
-                if i % 8 == 0 { halted()?; win::check_front(pid)?; }
+                if i % 8 == 0 { halted()?; win::check_front(w)?; }
                 input::text(c.encode_utf8(&mut [0; 4]))?;
                 if matches!(c, '\n' | '\r') { self.typed.1.clear(); } else { self.typed.1.push(*c); }
                 sleep(4);
@@ -896,11 +699,11 @@ impl Worker {
         if let Some(combo) = &s.key {
             let keys = input::parse(combo)?;
             if let Some(r) = self.key_behind(s, combo, &keys) { return r; }
-            let (w, name) = self.keyboard(&s.r#in)?;
+            let (w, to) = self.keyboard(&s.r#in)?;
             let c = combo.to_lowercase();
-            self.gate_key(w, combo, &name)?;
+            self.gate_key(w, combo, &to)?;
             win::activate(w)?;
-            win::check_front(win::pid_of(w))?;
+            win::check_front(w)?;
             input::press(&keys)?;
             if is_enter(&c) || matches!(c.as_str(), "esc" | "escape" | "ctrl+c") { self.typed.1.clear(); }
             return Ok(combo.clone());
@@ -956,7 +759,8 @@ impl Worker {
         let path = if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { what.to_string() };
         let (user, before) = (win::foreground(), win::list().into_iter().map(|w| w.hwnd).collect::<HashSet<Hwnd>>());
         std::process::Command::new("explorer.exe").arg(&path).spawn().map_err(|e| e.to_string())?;
-        let t = Instant::now();
+        let (t, stem) = (Instant::now(), std::path::Path::new(&path).file_stem().map(|s| format!("{}.exe", s.to_string_lossy().to_lowercase())).unwrap_or_default());
+        let mut came: Option<(Hwnd, Instant)> = None;
         while t.elapsed() < Duration::from_secs(6) {
             halted()?;
             sleep(100);
@@ -968,6 +772,14 @@ impl Worker {
                 sleep(300);
                 self.me.cur = Some(i.hwnd);
                 return Ok(format!("{} ({}ms)", self.win_line(&i), t.elapsed().as_millis()));
+            }
+            // 이미 켜져 있던 앱은 새 창 없이 있던 창이 앞에 나온다. 사용자가 스스로 창을 바꾼 것과는 가려야 한다
+            let same = exe(front).to_lowercase() == stem;
+            if front == 0 || !before.contains(&front) || !(same || front != user && !self.in_use()) { came = None; continue; }
+            if came.is_none_or(|(w, _)| w != front) { came = Some((front, Instant::now())); }
+            if came.is_some_and(|(_, at)| at.elapsed() > Duration::from_millis(if front == user { 3000 } else { 300 })) && let Some(i) = win::info(front, &procs, front) {
+                self.me.cur = Some(front);
+                return Ok(format!("이미 열려 있던 창 {} ({}ms)", self.win_line(&i), t.elapsed().as_millis()));
             }
         }
         Ok("열기를 요청함. 새 창은 뜨지 않음".into())
@@ -1014,25 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn money_lines() {
-        for l in ["text \"합계 12,000원\"", "₩9,900", "total $5"] { assert!(super::is_money(l), "{l}"); }
-        for l in ["회원가입", "3개", "원하는 상품"] { assert!(!super::is_money(l), "{l}"); }
-    }
-
-    #[test]
-    fn facts_for_consent() {
-        let v = |l: &[&str]| super::facts(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            v(&["배송 1건 중 1", "멀티탭 3m, 1개", "수량 1개 / 무료배송", "결제수단", "총 상품 가격", "24,900원", "쿠폰할인", "-500원", "배송비", "0원", "총 결제 금액", "24,400원"]),
-            ["상품: 멀티탭 3m, 1개 (수량 1개 / 무료배송)", "총 결제 금액: 24,400원", "총 상품 가격: 24,900원", "쿠폰할인: -500원", "배송비: 0원"],
-        );
-        assert_eq!(v(&["홈", "받는 분", "김철수", "이체금액", "50,000원", "수수료", "면제", "확인"]), ["받는 분: 김철수", "이체금액: 50,000원", "수수료: 면제"]);
-        assert_eq!(v(&["예금주: 김철수", "합계 9,900원", "합계 9,900원"]), ["예금주: 김철수", "합계 9,900원"]);
-        assert_eq!(v(&["총 결제금액", "84,300 원", "9,900원", "쿠폰 3장", "1,000원"]), ["총 결제금액: 84,300 원", "9,900원", "1,000원"]);
-        assert!(v(&["홈", "검색", "3개"]).is_empty());
-    }
-
-    #[test]
     fn typed_text_is_checked() {
         use super::check_typed;
         assert!(check_typed("메시지 - Claude\n둘째", "앞 글 메시지 - Claude\r둘째").is_ok());
@@ -1044,6 +837,7 @@ mod tests {
     #[test]
     fn mask_long_numbers() {
         assert_eq!(super::mask("계좌 110-123-456789 로"), "계좌 *** 로");
-        assert_eq!(super::mask("3칸, 2026"), "3칸, 2026");
+        assert_eq!(super::mask("카드 1234 5678 9012 3456 끝"), "카드 *** 끝");
+        for t in ["3칸, 2026", "12 34 5", "2026 1 2"] { assert_eq!(super::mask(t), t); }
     }
 }

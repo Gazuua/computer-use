@@ -32,6 +32,9 @@ final class Notices {
     private static final int FEW = 4; // 지문 창 하나에 다 보이는 줄 수
     private static final String CH_ASK = "ask", CH_NEWS = "news", CH_LINK = "link";
 
+    /** 한 번 알린 번호. 눌러서 열었거나 밀어서 치운 것이 다시 울리지 않게 */
+    private static final Set<String> rung = new HashSet<>();
+
     private static NotificationManager nm(Context c) {
         return c.getSystemService(NotificationManager.class);
     }
@@ -76,6 +79,11 @@ final class Notices {
         return shown;
     }
 
+    /** 아직 안 알린 번호인지. 알림이 꺼져 있으면 알린 것으로 치지 않는다 */
+    private static boolean first(Context c, String code) {
+        return !nm(c).areNotificationsEnabled() || rung.add(code);
+    }
+
     private static PendingIntent deny(Context c, String code) {
         Intent deny = new Intent(c, DenyReceiver.class).putExtra(DenyReceiver.EXTRA_CODE, code);
         return PendingIntent.getBroadcast(c, code.hashCode(), deny, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -85,7 +93,7 @@ final class Notices {
     private static void hand(Context c) {
         JSONObject o = Board.hand();
         String code = o == null ? "" : o.optString("code");
-        if (!keep(c, HAND_ID, Collections.singleton(code)).isEmpty() || o == null) return;
+        if (!keep(c, HAND_ID, Collections.singleton(code)).isEmpty() || o == null || !first(c, code)) return;
         JSONObject b = Board.body(o);
         PendingIntent go = open(c, MainActivity.EXTRA_HAND, code);
         nm(c).notify(code, HAND_ID, base(c, CH_ASK).setContentTitle(b.optString("what")).setContentText(b.optString("place")).setSubText("직접 할 일")
@@ -121,14 +129,16 @@ final class Notices {
     }
 
     /** 지금 승인할 것에 알림을 맞춘다: 새것은 띄우고 · 끝난 것은 지운다 */
-    static void sync(Context c) {
-        hand(c);
-        news(c);
+    static synchronized void sync(Context c) {
         JSONArray a = Board.opens();
         List<String> codes = new ArrayList<>();
         for (int i = 0; i < a.length(); i++) codes.add(a.optJSONObject(i).optString("code"));
+        JSONObject todo = Board.hand();
+        rung.removeIf(x -> !codes.contains(x) && (todo == null || !x.equals(todo.optString("code"))));
+        hand(c);
+        news(c);
         Set<String> shown = keep(c, ASK_ID, codes);
-        for (int i = 0; i < a.length(); i++) if (!shown.contains(codes.get(i))) ask(c, a.optJSONObject(i), codes.get(i));
+        for (int i = 0; i < a.length(); i++) if (!shown.contains(codes.get(i)) && first(c, codes.get(i))) ask(c, a.optJSONObject(i), codes.get(i));
     }
 
     private static void ask(Context c, JSONObject o, String code) {
