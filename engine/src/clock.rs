@@ -6,11 +6,11 @@ use crate::hand::Hand;
 use crate::lane::{Lane, Lanes};
 use crate::proto::{Request, Step};
 use crate::saved::{self, Saved};
+use crate::sheets;
 use crate::win;
 use crate::worker::STOP;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -100,13 +100,6 @@ fn steps(name: &str) -> Result<Vec<Step>, String> {
     s.fill(name, &[])
 }
 
-/// 엔진의 답에서 까닭만. 화면의 글은 빼고 짧게.
-fn why(text: &str) -> String {
-    let l = text.lines().find_map(|l| l.split_once(" 실패: ").map(|(_, r)| r)).or(text.lines().next()).unwrap_or_default();
-    let l = l.split(". 비슷한 것").next().unwrap_or(l);
-    if l.chars().count() > 70 { l.chars().take(69).chain(['…']).collect() } else { l.into() }
-}
-
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
 struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String }
 
@@ -178,14 +171,18 @@ impl Clock {
     /// 남은 명령을 차례로. 끝까지 갔으면 true, 나중에 이어서 할 것이면 false.
     fn go(&self, t: &mut Turn) -> bool {
         while let Some(name) = t.left.first().cloned() {
-            let r = steps(&name).and_then(|steps| { let r = self.lanes.handle(WHO, Request::Do { steps }).0; if r.ok { Ok(()) } else { Err(r.text) } });
+            let r = steps(&name).and_then(|steps| {
+                let t = Instant::now();
+                let r = self.lanes.handle(WHO, Request::Do { steps }).0;
+                saved::note(&name, t.elapsed().as_secs_f64(), r.ok, &r.text);
+                if r.ok { Ok(()) } else { Err(r.text) }
+            });
             let Err(e) = r else {
-                saved::mark_used(&name);
                 t.left.remove(0);
                 (t.done, t.tried) = (t.done + 1, 0);
                 continue;
             };
-            t.why = format!("{name}: {}", why(&e));
+            t.why = format!("{name}: {}", saved::stuck(&e).1);
             // 사용자가 멈췄거나 승인을 기다리면 이번에는 거기까지다
             let (ask, stop) = (e.contains("승인 필요 ["), e.contains("사용자가 폰에서 멈춤"));
             if ask || stop {
@@ -228,7 +225,8 @@ impl Clock {
         m.insert(name.into(), Ran { day, ok, text });
         let _ = put(ran_file(), &m);
         // 지난 것도 이 PC에만 쌓아 둔다
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(saved::dir().join("_log.txt")) { let _ = writeln!(f, "{} {name}: {}", now(), m[name].text); }
+        let row = [name, if ok { "완료" } else { "다시 확인" }, &m[name].text].map(|s| s.into());
+        let _ = sheets::add(sheets::RUNS, sheets::More { cols: ["이름", "상태", "결과"].map(String::from).into(), rows: vec![row.into()] });
     }
 }
 
@@ -270,12 +268,5 @@ mod tests {
         assert!(plan("08:00", Some(28)).check().is_ok());
         for p in [plan("8:00", None), plan("24:00", None), plan("08:60", None), plan("", None), plan("08:00", Some(0)), plan("08:00", Some(29)),
             Plan { say: String::new(), ..plan("08:00", None) }, Plan { run: vec!["없는 명령".into()], say: String::new(), ..plan("08:00", None) }] { assert!(p.check().is_err(), "{p:?}"); }
-    }
-
-    #[test]
-    fn only_the_reason_is_told() {
-        assert_eq!(why("1 open: phone \"가게\"\n2 click 실패: text \"a\" 없음. 비슷한 것: \"b\"\n남은 1개는 실행하지 않음\np1 text \"잔액\""), "text \"a\" 없음");
-        assert_eq!(why("조작할 폰이 등록돼 있지 않음"), "조작할 폰이 등록돼 있지 않음");
-        assert_eq!(why(&format!("1 a 실패: {}", "가".repeat(100))).chars().count(), 70);
     }
 }

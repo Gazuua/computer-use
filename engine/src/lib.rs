@@ -12,6 +12,7 @@ pub mod pick;
 pub mod policy;
 pub mod proto;
 pub mod saved;
+pub mod sheets;
 pub mod shot;
 pub mod uia;
 pub mod win;

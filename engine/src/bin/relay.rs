@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 use pc_engine::phone::Phone;
 use pc_engine::proto::{Request as Ask, Response as Answer};
+use pc_engine::sheets;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -79,6 +80,10 @@ fn send_raw(r: Request, a: Result<(Answer, Vec<u8>), String>) {
     }
 }
 
+fn show(r: Request, v: Result<Value, String>) {
+    match v { Ok(v) => send(r, 200, v), Err(e) => send(r, 400, json!({ "text": e })) }
+}
+
 fn word<'a>(url: &'a str, key: &str) -> &'a str {
     url.split_once('?').map(|(_, q)| q).unwrap_or("").split('&').find_map(|kv| kv.split_once('=').filter(|(k, _)| *k == key)).map(|(_, v)| v).unwrap_or("")
 }
@@ -122,6 +127,10 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
             }
             Err(_) => { let _ = r.respond(Response::empty(404)); }
         },
+        // 모아 둔 결과. 엔진이 꺼져 있어도 볼 수 있다
+        (Method::Get, "/api/sheets") => show(r, sheets::list().map(|v| json!({ "sheets": v }))),
+        (Method::Get, "/api/sheet") => { let id = query(r.url(), "id") as i64; show(r, sheets::read(id)) }
+        (Method::Post, "/api/row") => { let (id, gone) = (query(r.url(), "id") as i64, query(r.url(), "gone") == 1); show(r, sheets::hide(id, gone).map(|_| json!({}))) }
         // 조작할 폰. 결과는 잠긴 채로 오고 답도 잠겨 있다
         (Method::Post, "/api/droid/next") => {
             let (sid, n, wait) = (word(r.url(), "sid").to_string(), query(r.url(), "n"), query(r.url(), "wait").min(MAX_WAIT));

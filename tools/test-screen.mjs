@@ -12,7 +12,7 @@ const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(ok ? 'OK  
 const fake = () => {
   const card = { code: 'gm4x', until: 0, body: JSON.stringify({ kind: 'hand', code: 'gm4x', what: '네이버 로그인', place: 'chrome · 네이버 : 로그인 · nid.example.com', facts: [], until: 0 }) };
   const state = { link: 'ok', phone: '48201957', key: { digits: '48201957' }, notify: true, battery: true, version: '1.2', code: 1, app: 1, dark: false, scale: 1.15, open: null, hand: card, live: '', recent: [] };
-  const f = { sent: [], calls: [], frames: [], wake: null, seq: 0, state, value: null };
+  const f = { sent: [], calls: [], frames: [], wake: null, seq: 0, state, value: null, asks: [], dead: false, sheets: [] };
   window.fake = f;
   window.pcApp = new Proxy({
     state: () => JSON.stringify(state),
@@ -20,6 +20,15 @@ const fake = () => {
   }, { get: (t, k) => t[k] || ((...a) => { f.calls.push([k, ...a]); }) });
   const real = window.fetch;
   window.fetch = async (u, o) => {
+    const m = String(u).match(/^(sheets|sheet|row)(?:\?id=(\d+)(?:&gone=([01]))?)?$/);
+    if (m) {
+      f.asks.push(u);
+      if (f.dead) return new Response('', { status: 503 });
+      const t = f.sheets.find((s) => s.id === +m[2]);
+      if (m[1] === 'row') { for (const s of f.sheets) for (const r of s.rows) if (r.id === +m[2]) r.gone = m[3] === '1'; return Response.json({}); }
+      const live = (s) => s.rows.filter((r) => !r.gone);
+      return Response.json(m[1] === 'sheet' ? { ...t, rows: live(t) } : { sheets: f.sheets.map((s) => ({ id: s.id, name: s.name, n: live(s).length, at: s.rows[0].at })) });
+    }
     if (!String(u).startsWith('frame?')) return real(u, o);
     while (!f.frames.length) await new Promise((r) => { f.wake = r; });
     const { head, jpg, status } = f.frames.shift();
@@ -185,6 +194,54 @@ try {
   await js(`fake.push({ head: { s: 0, e: '「화면」에서 볼 창을 고르세요', pick: true }, jpg: new Uint8Array() })`);
   await sleep(900);
   check('닫은 목록을 다시 띄우지 않음', !(await js('!!document.querySelector(".rv-sheet")')));
+  // 결과
+  const names = () => js('[...document.querySelectorAll(".cell .n")].map((e) => e.textContent).join()'), press = (t) => js(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith(${JSON.stringify(t)})).click()`);
+  await js('pcHand(false, "")');
+  await js('document.querySelectorAll(".ph-tabs button")[2].click()'); await sleep(80);
+  check('모은 것이 없으면 그렇게 보임', (await js('document.querySelector(".none").textContent')) === '모은 것 없음');
+  await js(`(() => { const at = Date.now(), row = (id, ...v) => ({ id, at: at - id * 60000, v }); fake.sheets = [
+    { id: 1, name: '물티슈 가격', cols: ['상품', '가격', '평점', '날짜', '링크'], rows: [
+      row(1, '순한 물티슈 100매 10팩 <b>대용량</b>', '12,900원', 4.8, '2026-12-24', 'https://www.shop.test/a?b=1'), row(2, '엠보싱 캡형', '9,800원', 4.5, '2026-12-03', 'https://mall.test/2'), row(3, '휴대용', 101000, null, '2025-11-30', null)] },
+    { id: 2, name: '루틴', cols: ['이름', '상태', '결과'], rows: [row(9, '아침', '완료', '3개 됨 (95초)')] }]; pcChanged(); })()`); await sleep(80);
+  check('표 목록', (await js('[...document.querySelectorAll(".set .n")].map((e) => e.textContent).join()')) === '물티슈 가격,루틴' && (await js('document.querySelector(".set .v").textContent')).startsWith('3줄 · '));
+  await shoot('data-list');
+  await press('물티슈 가격'); await sleep(80);
+  check('표를 열면 새것부터', (await names()) === '순한 물티슈 100매 10팩 <b>대용량</b>,엠보싱 캡형,휴대용' && (await js('document.querySelector(".ph-title").textContent')) === '물티슈 가격', await names());
+  check('줄에 값이 짧게 보임', (await js('document.querySelector(".cell").innerText')).includes('12,900원') && (await js('document.querySelector(".cell .p").textContent')) === '4.8 · 2026-12-24 · shop.test', await js('document.querySelector(".cell").innerText'));
+  await press('가격');
+  check('값의 크기로 정렬', (await names()) === '엠보싱 캡형,순한 물티슈 100매 10팩 <b>대용량</b>,휴대용', await names());
+  await shoot('data-sheet');
+  await press('가격 ↑');
+  check('다시 누르면 거꾸로', (await names()).startsWith('휴대용,순한'), await names());
+  await press('날짜');
+  check('날짜는 날짜 차례로', (await names()) === '휴대용,엠보싱 캡형,순한 물티슈 100매 10팩 <b>대용량</b>', await names());
+  await press('평점'); await press('평점 ↑');
+  check('빈 칸은 늘 뒤에', (await names()).endsWith(',휴대용'), await names());
+  await calls();
+  await press('순한'); await shoot('data-row');
+  check('줄을 누르면 모든 칸이 나옴', (await js('document.querySelectorAll(".rv-sheet .facts li").length')) === 5);
+  await js('pcChanged()'); await sleep(80);
+  check('새로 그려도 떠 있음', await js('!!document.querySelector(".rv-sheet")'));
+  await press('열기');
+  check('링크는 브라우저로', JSON.stringify(await calls()) === '[["link","https://www.shop.test/a?b=1"]]' && !(await js('!!document.querySelector(".rv-sheet")')));
+  await press('엠보싱'); await press('지우기'); await sleep(120);
+  check('지우면 사라짐', !(await names()).includes('엠보싱') && (await js('fake.asks')).includes('row?id=2&gone=1'), await names());
+  await shoot('data-undo');
+  await press('되돌리기'); await sleep(120);
+  check('되돌리기', (await names()).includes('엠보싱') && !(await js('document.body.innerText')).includes('되돌리기'));
+  await press('엠보싱'); await js('pcBack()');
+  check('뒤로: 줄부터 닫음', !(await js('!!document.querySelector(".rv-sheet")')) && (await names()).includes('엠보싱'));
+  await js('pcBack()'); await sleep(80);
+  check('뒤로: 표 목록으로', (await js('document.querySelector(".ph-title").textContent')) === '결과' && (await js('document.querySelectorAll(".set").length')) === 2);
+  await js('fake.dead = true; pcChanged()'); await sleep(80);
+  check('끊겨도 보던 목록은 남음', (await js('document.querySelectorAll(".set").length')) === 2);
+  await press('루틴'); await sleep(80);
+  check('못 읽으면 까닭을 보여 줌', (await js('document.querySelector(".none").textContent')) === 'PC에 못 닿음');
+  await js('fake.dead = false; pcChanged()'); await sleep(80);
+  check('다시 닿으면 나옴', (await names()) === '아침');
+  await js('pcBack(), pcBack()'); await sleep(50);
+  check('뒤로: 승인으로', (await js('document.querySelector(".ph-title").textContent')) === '승인');
+
   await js('pcHand(false, "PC가 잠겨 있음")');
   check('못 열면 까닭을 보여 줌', (await js('document.getElementById("toast").textContent')) === 'PC가 잠겨 있음' && !(await js('!!document.querySelector(".rv")')));
 } catch (e) { bad++; console.log('FAIL', e.stack); } finally { await c.stop(); server.close(); }

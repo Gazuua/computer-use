@@ -16,6 +16,7 @@ const ICON = {
   reload: '<path d="M13 8a5 5 0 1 1-1.500-3.560"/><path d="M13.200 2.300v2.700h-2.700"/>',
   width: '<path d="M1.800 3v10M14.200 3v10M4.200 8h7.600M6.200 6 4.200 8l2 2M9.800 6l2 2-2 2"/>',
   windows: '<rect x="1.800" y="4.800" width="8.700" height="8.200" rx="1.200"/><path d="M5 4.800V4A1.200 1.200 0 0 1 6.200 2.800H13A1.200 1.200 0 0 1 14.200 4v5.600a1.200 1.200 0 0 1-1.200 1.200h-2.500"/>',
+  table: '<rect x="2" y="2.800" width="12" height="10.400" rx="1.200"/><path d="M2 6.300h12M2 9.800h12M6.200 6.300v6.900"/>',
   finger: '<path d="M4.2 5.2a4.8 4.8 0 0 1 8.6 2.9c0 1.6-.1 2.8-.4 4M3.3 7.6c-.1 1.5-.2 2.4-.7 3.5M5.6 8a2.4 2.4 0 0 1 4.8 0c0 2.3-.2 3.9-.8 5.7M8 8c0 2.4-.4 4.2-1.3 6M5.5 10.2c-.1 1.1-.4 2-.8 2.900"/>',
 };
 const $ = (tag, cls, ...kids) => {
@@ -121,24 +122,28 @@ function setPage(s) {
 }
 
 function draw() {
-  const s = read(), root = document.getElementById('app');
+  const s = read(), root = document.getElementById('app'), key = tab === 'data' ? Data.key() : tab, over = root.querySelector(':scope > .rv-dim');
   document.documentElement.dataset.theme = s.dark ? 'dark' : 'light';
   document.documentElement.style.setProperty('--fs-k', s.scale || 1);
   if (busy && !s.opens?.some((o) => o.code === busy) && s.hand?.code !== busy) busy = '';
-  const old = root.querySelector('.ph-body'), top = old && old.dataset.tab === tab ? old.scrollTop : 0;
-  const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : tab === 'screen' ? screenPage(s) : setPage(s)));
-  body.dataset.tab = tab;
+  const old = root.querySelector('.ph-body'), top = old && old.dataset.tab === key ? old.scrollTop : 0, side = root.querySelector('.chips')?.scrollLeft || 0;
+  const body = $('main', 'ph-body', ...(tab === 'ask' ? askPage(s) : tab === 'screen' ? screenPage(s) : tab === 'data' ? Data.page() : setPage(s)));
+  body.dataset.tab = key;
   const good = s.link === 'ok', link = $('span', 'link' + (good || s.link === 'wait' ? '' : ' bad'), $('span', 'lamp ' + (good ? 'l-run' : s.link === 'wait' ? 'l-idle' : 'l-bad')), good ? null : LINK[s.link]);
   link.setAttribute('aria-label', LINK[s.link] || '');
-  const nav = (id, ic, name, n) => { const b = btn(tab === id ? 'on' : '', () => { tab = id; draw(); }, icon(ic), name, n ? $('span', 'ph-badge num', String(n)) : null); if (tab === id) b.setAttribute('aria-current', 'page'); return b; };
-  root.replaceChildren($('header', 'ph-top', $('h1', 'ph-title', { ask: '승인', screen: 'PC 화면', set: '설정' }[tab]), link), body,
-    $('nav', 'ph-tabs', nav('ask', 'check', '승인', (s.opens?.length || 0) + (s.hand ? 1 : 0)), nav('screen', 'screen', '화면', 0), nav('set', 'settings', '설정', 0)));
+  const nav = (id, ic, name, n) => { const b = btn(tab === id ? 'on' : '', () => { if (tab === 'data') Data.leave(); if (id === 'data' && tab === 'data' && Data.back()) return; tab = id; draw(); if (id === 'data') Data.load(); }, icon(ic), name, n ? $('span', 'ph-badge num', String(n)) : null); if (tab === id) b.setAttribute('aria-current', 'page'); return b; };
+  const deep = tab === 'data' && Data.inside(), out = deep && btn('ph-back', () => Data.back(), icon('back'));
+  if (out) out.setAttribute('aria-label', '뒤로');
+  root.replaceChildren($('header', 'ph-top', out, $('h1', 'ph-title', { ask: '승인', screen: 'PC 화면', data: Data.title(), set: '설정' }[tab]), link), body,
+    $('nav', 'ph-tabs', nav('ask', 'check', '승인', (s.opens?.length || 0) + (s.hand ? 1 : 0)), nav('screen', 'screen', '화면', 0), nav('data', 'table', '결과', 0), nav('set', 'settings', '설정', 0)), ...(over ? [over] : []));
   body.scrollTop = top;
+  const chips = body.querySelector('.chips');
+  if (chips) chips.scrollLeft = side;
 }
 
-window.pcChanged = draw;
+window.pcChanged = () => { draw(); if (tab === 'data') Data.load(); };
 window.pcToast = (t) => { busy = ''; toast(t); draw(); };
-window.pcAsk = () => { tab = 'ask'; draw(); };
-window.pcBack = () => { if (Hand.back()) return true; if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
+window.pcAsk = () => { Data.leave(); tab = 'ask'; draw(); };
+window.pcBack = () => { if (Hand.back() || (tab === 'data' && Data.back())) return true; if (tab === 'ask') return false; tab = 'ask'; draw(); return true; };
 setInterval(() => { for (const t of document.querySelectorAll('[data-until]')) { t.textContent = left(+t.dataset.until); if (+t.dataset.until <= Date.now()) draw(); } }, 1000);
 draw();

@@ -5,6 +5,7 @@ mod mcp;
 use pc_engine::clock;
 use pc_engine::proto::{Ask, Request, Response};
 use pc_engine::saved::Saved;
+use pc_engine::sheets;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const HELP: &str = "\
@@ -22,6 +23,8 @@ pc app [ctl]                 폰에 승인 앱(ctl이면 폰 조작 앱)의 새 
 pc when                      정해진 시각에 스스로 할 일과 마지막 결과
 pc when <이름> [1일] 08:00 <저장한 명령>…    매일(날짜를 적으면 매월) 그 시각에 차례로. 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작
 pc when <이름> [1일] 08:00 --say \"글\"       돌리지 않고 폰에 알리기만. pc when <이름> off로 치움
+pc sheet                     모아 둔 결과의 표 목록. 사용자는 폰 승인 앱의 「결과」에서 봄
+pc sheet <표> [파일|-]       표에 줄을 더함 ({\"cols\":[\"상품\",\"가격\"],\"rows\":[[\"물\",900]]}). 파일이 없으면 내용을 보여 줌. pc sheet <표> off로 치움
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
 pc reload                    고친 크롬 확장을 다시 읽음
 pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
@@ -65,15 +68,18 @@ fn connect() -> Result<std::fs::File, String> {
 }
 
 /// 추가 기능이 가릴 수 없는 이름
-const OWN: [&str; 15] = ["app", "when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
+const OWN: [&str; 16] = ["sheet", "app", "when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
 
 /// 저장한 명령을 그대로 다시 한다. 잘되면 짧게, 멈추면 어디서 왜 멈췄는지까지 돌려준다.
 fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
     let file = cmds::saved_file(name)?;
     let t = std::time::Instant::now();
     Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps })).and_then(|(r, _)| {
-        if !r.ok { return Err(r.text); }
-        pc_engine::saved::mark_used(name);
+        pc_engine::saved::note(name, t.elapsed().as_secs_f64(), r.ok, &r.text);
+        if !r.ok {
+            let (all, bad) = sheets::stops_since(name, pc_engine::saved::made(&file));
+            return Err(if bad > 1 { format!("{}\n고친 뒤로 {all}번 가운데 {bad}번 멈춤. 이어서 끝내고 고쳐 저장하세요", r.text) } else { r.text });
+        }
         // 결과를 이어서 읽을 수 있게 어느 탭에서 끝났는지
         let end = pc_engine::saved::last_tab(&r.text).map(|l| format!("\n{l}")).unwrap_or_default();
         Ok(format!("{name}: 됨 ({:.1}초){end}", t.elapsed().as_secs_f64()))
@@ -120,6 +126,31 @@ fn when(a: &[String]) -> Result<String, String> {
     clock::keep(&all).map(|_| t)
 }
 
+/// 모은 결과를 표에 더하거나, 표를 글로 보여 준다.
+fn sheet(name: Option<&str>, more: Option<sheets::More>) -> Result<String, String> {
+    let cell = |v: &serde_json::Value| v.as_str().map(str::to_string).unwrap_or_else(|| if v.is_null() { String::new() } else { v.to_string() });
+    let list = |v: &serde_json::Value| v.as_array().into_iter().flatten().map(cell).collect::<Vec<_>>().join(" | ");
+    match (name, more) {
+        (Some(n), Some(m)) => sheets::add(n, m).map(|all| format!("{n}: 이제 {all}줄")),
+        (Some(n), None) => {
+            let v = sheets::read_name(n)?;
+            let rows = v["rows"].as_array().into_iter().flatten().map(|r| format!("{} | {}", cell(&r["when"]), list(&r["v"])));
+            Ok(std::iter::once(format!("넣은 때 | {}", list(&v["cols"]))).chain(rows).collect::<Vec<_>>().join("\n"))
+        }
+        (None, _) => {
+            let v: Vec<String> = sheets::list()?.as_array().into_iter().flatten().map(|s| format!("{}: {}줄", cell(&s["name"]), s["n"])).collect();
+            Ok(if v.is_empty() { "모아 둔 표가 없음".into() } else { v.join("\n") })
+        }
+    }
+}
+
+/// 파일이나 표준 입력(`-`)의 JSON.
+fn json_from<T: serde::de::DeserializeOwned>(f: &str) -> Result<T, String> {
+    let mut t = String::new();
+    let r = if f == "-" { std::io::stdin().read_to_string(&mut t).map(|_| t) } else { std::fs::read_to_string(f) };
+    r.map_err(|e| format!("{f}: {e}")).and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("형식 오류: {e}")))
+}
+
 /// 이것을 부른 Claude Code 세션. 없으면 엔진이 누가 켰는지 거슬러 올라가 찾는다.
 fn who() -> String { ["PC_WHO", "CLAUDE_PID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default() }
 
@@ -147,12 +178,16 @@ fn main() {
     }
     if a.first().is_some_and(|n| n == "when") { return match when(&a[1..]) { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
     if a.first().is_some_and(|n| n == "save") {
-        let body = a.get(2).map(|f| {
-            let mut t = String::new();
-            let r = if f == "-" { std::io::stdin().read_to_string(&mut t).map(|_| t) } else { std::fs::read_to_string(f) };
-            r.map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).map_err(|e| format!("형식 오류: {e}"))).unwrap_or_else(|e| fail(e))
-        });
+        let body = a.get(2).map(|f| json_from(f).unwrap_or_else(|e| fail(e)));
         return match save(a.get(1).map(String::as_str), body) { Ok(t) => println!("{t}"), Err(e) => fail(e) };
+    }
+    if a.first().is_some_and(|n| n == "sheet") {
+        let name = a.get(1).map(String::as_str);
+        let r = match (name, a.get(2).map(String::as_str)) {
+            (Some(n), Some("off")) => sheets::remove(n).map(|_| format!("치움: {n}")),
+            (_, f) => sheet(name, f.map(|f| json_from(f).unwrap_or_else(|e| fail(e)))),
+        };
+        return match r { Ok(t) => println!("{t}"), Err(e) => fail(e) };
     }
     let mut take = |flag: &str, value: bool| -> Option<String> {
         let i = a.iter().position(|x| x == flag)?;

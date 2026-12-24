@@ -32,6 +32,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -387,6 +388,8 @@ public class MainActivity extends Activity {
             String type = types.get(name.substring(name.lastIndexOf('.') + 1));
             Map<String, String> h = new HashMap<>();
             if (name.startsWith("frame?")) return frame(r.getUrl());
+            if (name.matches("sheets|sheet\\?id=\\d{1,18}")) return data(name, null);
+            if (name.matches("row\\?id=\\d{1,18}&gone=[01]")) return data(name, new JSONObject());
             h.put("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'");
             if (type != null && name.matches("[A-Za-z0-9.-]+")) {
                 try {
@@ -396,6 +399,22 @@ public class MainActivity extends Activity {
                 }
             }
             return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", h, new ByteArrayInputStream(new byte[0]));
+        }
+
+        /** 모아 둔 결과. PC 의 답을 그대로 준다 · body 가 있으면 고치는 것 */
+        private WebResourceResponse data(String name, JSONObject body) {
+            int code = 503;
+            byte[] b = "{}".getBytes(StandardCharsets.UTF_8);
+            try {
+                Net.Raw got = Net.raw("/api/" + name, body);
+                code = got.code;
+                b = got.body;
+            } catch (Exception e) {
+                // 화면이 못 닿음으로 보여 준다
+            }
+            Map<String, String> h = new HashMap<>();
+            h.put("Cache-Control", "no-store");
+            return new WebResourceResponse("application/json", "utf-8", code, code == 200 ? "OK" : "No", h, new ByteArrayInputStream(b));
         }
 
         /** 원격 화면의 그림 한 장. 바뀔 때까지 붙잡혀 있는다 */
@@ -522,6 +541,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void lock() {
             runOnUiThread(() -> go(new Intent(Settings.ACTION_SECURITY_SETTINGS)));
+        }
+
+        /** 결과에 적힌 웹 주소를 브라우저로 연다 (사용자가 눌렀을 때만) */
+        @JavascriptInterface
+        public void link(String url) {
+            if (url.matches("https?://\\S+")) runOnUiThread(() -> go(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)));
         }
 
         @JavascriptInterface

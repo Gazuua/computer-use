@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { sleep, start } from './chrome.mjs';
 
 // 웹과 앱을 나눠 함께 돌린다
@@ -98,10 +99,11 @@ try {
   check('같은 곳에 비슷한 것이 있으면 알려 줌', !r.isError && r.content[0].text.includes('하나로 합치세요') && r.content[0].text.includes('- 찜하기: pc 찜') && !r.content[0].text.includes('카톡'), r);
   r = await m.tool('save', { name: '찜둘', steps: [] });
   check('치우면 되살릴 것은 남음', !r.isError && !fs.existsSync(path.join(dir, '찜둘.json')) && fs.existsSync(path.join(dir, '찜둘.bak')), r);
-  const long = new Date(Date.now() - 61 * 24 * 3600_000), had = JSON.parse(fs.readFileSync(path.join(dir, '_used.json'), 'utf8'));
-  check('쓴 때를 적음', had['담기'] > Date.now() / 1000 - 120 && !had['결제'], had);
-  delete had['담기'];
-  fs.writeFileSync(path.join(dir, '_used.json'), JSON.stringify(had));
+  const long = new Date(Date.now() - 61 * 24 * 3600_000), had = (await pc('sheet', '명령 기록')).out;
+  check('돌린 기록이 쌓임', /^넣은 때 \| 명령 \| 상태 \| 걸린 시간 \| 멈춘 곳\n/.test(had) && /\| 담기 \| 완료 \| [\d.]+초 \|\s*$/m.test(had) && /\| 결제 \| 승인 대기 \| /.test(had), had);
+  const db = new DatabaseSync(path.join(dir, '_sheets.db'));
+  db.prepare("UPDATE rows SET at = ? WHERE cells ->> 0 = '담기'").run(+long);
+  db.close();
   fs.utimesSync(path.join(dir, '담기.json'), long, long);
   const old = (await m.ask('tools/list')).result.tools.find((t) => t.name === 'run').description;
   check('오래 안 쓴 것은 이름만', /그 밖에: 담기$/.test(old) && !old.includes('- 담기') && (await pc()).out.includes('오래 안 쓴 것: 담기') && !(await pc('look', '시험 가게')).out.includes('담기 <상품>'), old);
@@ -115,6 +117,9 @@ try {
   check('고쳐 저장하면 앞의 것이 남음', !r.isError && JSON.parse(fs.readFileSync(path.join(dir, '찜.bak'), 'utf8')).steps.length === 2, r);
   r = await m.tool('run', { name: '찜' });
   check('못 찾으면 비슷한 것을 알려 줌', r.isError && r.content[0].text.includes('button "없는 것" 없음. 비슷한 것:'), r);
+  check('처음 멈춘 것은 그냥 알림', !r.content[0].text.includes('고친 뒤로'), r);
+  r = await m.tool('run', { name: '찜' });
+  check('또 멈추면 고치라고 알림', r.isError && r.content[0].text.endsWith('고친 뒤로 2번 가운데 2번 멈춤. 이어서 끝내고 고쳐 저장하세요'), r);
 
   } else {
   const f = path.join(c.tmp, 'app.ps1');

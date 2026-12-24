@@ -196,7 +196,10 @@ try {
   world.glued = '가게';
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
-  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 6, fs.readFileSync(path.join(saved, '_log.txt'), 'utf8'));
+  r = await pc('sheet', '루틴');
+  check('결과가 표에 쌓임', r.out.split('\n').length === 7 && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  r = await pc('sheet', '명령 기록');
+  check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();
 } finally {
   for (const k of kids) k.kill();

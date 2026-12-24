@@ -1,7 +1,9 @@
 //! 한 번 해낸 일을 명령으로 저장한 것. 순서를 그대로 다시 하므로 AI가 필요 없다.
 //! 화면이 저장할 때와 달라 요소가 하나로 정해지지 않으면 엔진이 거기서 멈춘다.
+use crate::desk::now_ms;
 use crate::pick::{Pick, escape};
 use crate::proto::Step;
+use crate::sheets;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -73,27 +75,29 @@ pub fn last_tab(text: &str) -> Option<&str> {
     text.lines().rev().take_while(|l| !l.ends_with("탭 닫음")).map(|l| l.split_once(" open: ").map_or(l, |(_, r)| r)).find(|l| l.starts_with('t') && place_in(l).is_some())
 }
 
-fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
-
-/// 명령마다 마지막으로 쓴 때(초).
-fn used() -> std::collections::BTreeMap<String, u64> {
-    std::fs::read_to_string(dir().join("_used.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+/// 저장한 명령을 한 번 돌린 기록. 넣은 값은 적지 않는다. `text`는 멈췄을 때 엔진의 답.
+pub fn note(name: &str, secs: f64, ok: bool, text: &str) {
+    let (step, why) = stuck(text);
+    let state = if ok { "완료" } else if text.contains("승인 필요 [") { "승인 대기" } else { "멈춤" };
+    let place = if ok || state == "승인 대기" { Value::Null } else if step.is_empty() { why.into() } else { format!("{step}: {why}").into() };
+    let row = vec![name.into(), state.into(), format!("{secs:.1}초").into(), place];
+    let _ = sheets::add(sheets::LOG, sheets::More { cols: ["명령", "상태", "걸린 시간", "멈춘 곳"].map(String::from).into(), rows: vec![row] });
 }
 
-pub fn mark_used(name: &str) {
-    let mut m = used();
-    m.insert(name.into(), now());
-    let _ = std::fs::create_dir_all(dir()).and_then(|_| std::fs::write(dir().join("_used.json"), json(&m)));
+/// 엔진의 답에서 멈춘 단계(`3 click`)와 까닭만. 화면의 글은 빼고 짧게.
+pub fn stuck(text: &str) -> (String, String) {
+    let (step, l) = text.lines().find_map(|l| l.split_once(" 실패: ")).unwrap_or(("", text.lines().next().unwrap_or_default()));
+    let l = l.split(". 비슷한 것").next().unwrap_or(l);
+    (step.into(), if l.chars().count() > 70 { l.chars().take(69).chain(['…']).collect() } else { l.into() })
 }
 
-/// 마지막으로 쓰거나 고친 때.
-pub fn last_used(name: &str, file: &Path) -> u64 {
-    let made = std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-    used().get(name).copied().unwrap_or(0).max(made)
+/// 고친 때(ms).
+pub fn made(file: &Path) -> u64 {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
-/// 이만큼 안 쓴 명령은 이름만 보여 준다. 지우지는 않는다.
-pub fn is_old(last: u64) -> bool { now().saturating_sub(last) > 60 * 24 * 3600 }
+/// 이만큼(`last`는 ms) 안 쓴 명령은 이름만 보여 준다. 지우지는 않는다.
+pub fn is_old(last: u64) -> bool { now_ms().saturating_sub(last) > 60 * 24 * 3600 * 1000 }
 
 impl Saved {
     /// 어느 앱과 사이트의 명령인지. 적힌 창과 주소에서 알아낸다.
@@ -268,7 +272,15 @@ mod tests {
         assert_eq!(last_tab("1 open: t2 chrome \"a\" b.test\n2 click: \"c\" 누름\n새 탭 t3\nt3 chrome \"d\" b.test\ne1 text \"d\""), Some("t3 chrome \"d\" b.test"));
         assert_eq!(last_tab("1 open: t2 chrome \"a\" b.test\n2 close: 탭 닫음\n(1ms)"), None);
         assert_eq!(last_tab("1 open: w2 notepad \"a\" (10ms)"), None);
-        assert!(is_old(1) && !is_old(now()) && !is_old(now() - 59 * 24 * 3600));
+        assert!(is_old(1) && !is_old(now_ms()) && !is_old(now_ms() - 59 * 24 * 3600 * 1000));
+    }
+
+    #[test]
+    fn only_the_reason_is_kept() {
+        let of = |t: &str| { let (a, b) = stuck(t); format!("{a}/{b}") };
+        assert_eq!(of("1 open: phone \"가게\"\n2 click 실패: text \"a\" 없음. 비슷한 것: \"b\"\n남은 1개는 실행하지 않음\np1 text \"잔액\""), "2 click/text \"a\" 없음");
+        assert_eq!(of("조작할 폰이 등록돼 있지 않음"), "/조작할 폰이 등록돼 있지 않음");
+        assert_eq!(stuck(&format!("1 a 실패: {}", "가".repeat(100))).1.chars().count(), 70);
     }
 
     #[test]

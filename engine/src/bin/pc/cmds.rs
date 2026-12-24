@@ -30,7 +30,7 @@ impl Cmd {
 
 /// 최근에 쓴 것부터. `_`로 시작하는 파일은 함께 쓰는 도우미라 뺀다.
 pub fn list() -> Vec<Cmd> {
-    let mut v: Vec<Cmd> = vec![];
+    let (mut v, ran): (Vec<Cmd>, _) = (vec![], pc_engine::sheets::last_runs());
     for p in [Some(saved::dir()), dir()].into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|f| f.path()) {
         let (Some(name), Some(kind)) = (p.file_stem().and_then(|n| n.to_str()), p.extension().and_then(|x| x.to_str())) else { continue };
         if name.starts_with(['_', '.']) || v.iter().any(|c| c.name == name) { continue; }
@@ -43,7 +43,7 @@ pub fn list() -> Vec<Cmd> {
             _ => continue,
         };
         // 사람이 만들어 넣은 파이썬은 숨기지 않는다
-        let last = if kind == "py" { u64::MAX } else { saved::last_used(name, &p) };
+        let last = if kind == "py" { u64::MAX } else { ran.get(name).copied().unwrap_or(0).max(saved::made(&p)) };
         v.push(Cmd { name: name.into(), about, usage, places, last });
     }
     v.sort_by(|a, b| b.last.cmp(&a.last).then(a.name.cmp(&b.name)));

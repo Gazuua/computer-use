@@ -34,6 +34,7 @@ getrandom = "0.4.4"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"] }
 png = "0.18.1"
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10"
