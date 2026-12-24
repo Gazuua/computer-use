@@ -146,6 +146,13 @@ try {
   await sleep(50);
   got = await sent();
   check('쓴 글을 넣고 빈칸이면 엔터', got.length === 2 && got[0].s === '홍길동' && got[1].k === 'enter' && (await js('document.querySelector(".rv-keys .rv-in").value')) === '', got);
+  for (const n of ['위', '아래', '왼쪽', '오른쪽']) await js(`document.querySelector('.rv-keys [aria-label="${n}"]').click()`);
+  await js(`[...document.querySelectorAll('.rv-keys .btn')].find((b) => b.textContent === 'Esc').click()`);
+  await sleep(50);
+  got = await sent();
+  check('화살표와 Esc', got.map((x) => x.k).join() === 'up,down,left,right,esc' && (await js('document.querySelector(".rv").classList.contains("typing")')), got);
+  const fits = await js('[...document.querySelectorAll(".rv-keys .btn")].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.height >= 32 && b.scrollWidth <= b.clientWidth; })');
+  check('글쇠가 잘리지 않음', fits);
   await js(`fake.paint({ w: ${W}, h: ${H}, f: 2 }, '#eef', '비밀번호')`);
   check('비밀번호 칸이면 가림', (await js('document.querySelector(".rv-keys .rv-in").type')) === 'password');
   await js(`fake.paint({ w: ${W}, h: ${H}, f: 0 }, '#eef', '끝')`);

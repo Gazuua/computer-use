@@ -249,6 +249,7 @@ const Hand = (() => {
     const tool = (ic, name, fn, web) => { const b = btn('', fn, icon(ic), name); if (web) { b.disabled = true; webOnly.push(b); } return b; };
     const key = (name, fn) => { const b = btn('btn', fn, name); b.onpointerdown = (e) => e.preventDefault(); return b; }; // 누르는 동안 자판이 내려가지 않게
     webOnly = [];
+    const push = (name, k, label) => { const b = key(name, () => send({ t: 'key', k })); if (label) b.setAttribute('aria-label', label); return b; };
     v = {}; seq = 0; keys = ''; wide = picked = false; touchY = null; mode = ''; pts.clear();
     cv = $('canvas');
     cv.width = cv.height = 0;
@@ -268,7 +269,8 @@ const Hand = (() => {
     root = $('div', 'rv',
       $('header', 'rv-top', x, title, btn('btn main', () => pcApp.handEnd(true), '완료')), area,
       $('div', 'rv-keys', $('div', 'rv-line', field, key('넣기', put)),
-        $('div', 'rv-line', key('지움', () => send({ t: 'key', k: 'backspace' })), key('탭', () => send({ t: 'key', k: 'tab' })), key('엔터', () => send({ t: 'key', k: 'enter' })), key('전체 선택', () => send({ t: 'key', k: 'ctrl+a' })), key('닫기', hideKeys))),
+        $('div', 'rv-line rv-push', push('Esc', 'esc'), push('←', 'left', '왼쪽'), push('↑', 'up', '위'), push('↓', 'down', '아래'), push('→', 'right', '오른쪽')),
+        $('div', 'rv-line rv-push', push('지움', 'backspace'), push('탭', 'tab'), push('엔터', 'enter'), push('전체 선택', 'ctrl+a'), key('닫기', hideKeys))),
       $('nav', 'rv-bar', tool('keyboard', '자판', () => showKeys('hand')), tool('back', '뒤로', () => tell({ t: 'nav', to: 'back' }), true),
         tool('reload', '새로 고침', () => tell({ t: 'nav', to: 'reload' }), true), w, tool('windows', '화면', list)));
     document.body.append(root);

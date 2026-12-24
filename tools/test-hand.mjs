@@ -177,7 +177,7 @@ try {
   await sleep(400); await p.see((x) => x.x !== undefined, 500);
   await p.send({ t: 'tap', ...await spot('/social', '#ok') });
   f = await p.see((x) => x.t?.includes('로그인 시험'));
-  check('닫히면 돌아옴', f.t?.includes('로그인 시험') && (await text('/login', '#res')) === '소셜 됨', [f.t, await text('/login', '#res')]);
+  check('닫히면 돌아옴', f.t?.includes('로그인 시험') && (await text('/login', '#res')) === '소셜 됨', [f.t, f.e, f.end, await text('/login', '#res')]);
   await p.send({ t: 'tap', ...await spot('/login', '#blank') });
   f = await p.see((x) => x.t?.includes('약관 페이지'), 9000);
   await sleep(500);
@@ -293,6 +293,19 @@ $k = New-Object Windows.Forms.Timer -Property @{ Interval=20000 }; $k.Add_Tick({
   r = await p4.send({ t: 'go', to: pick('pc-hand-app') });
   f = await p4.see((x) => x.t?.includes('pc-hand-app'));
   check('고른 창을 보여 줌', r.ok && f.t === 'pc-hand-app 7' && f.jpg.length, [r, f.t]);
+  // 터미널에서 고르는 창 (화살표 · 엔터 · Esc)
+  const typed = path.join(tmp, 'typed.txt');
+  fs.writeFileSync(typed + '.mjs', `import fs from 'node:fs'; process.stdin.setRawMode(true); process.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(typed)}, d.toString('hex') + ' ')); setTimeout(() => process.exit(), 20000);`);
+  kids.push(spawn('wt.exe', ['-w', 'new', '--title', 'pc-hand-term', '--suppressApplicationTitle', process.execPath, typed + '.mjs'], { stdio: 'ignore' }));
+  await until(async () => (l = (await p4.send({ t: 'list' })).value).some((x) => x.title.includes('pc-hand-term')), 6000);
+  r = await p4.send({ t: 'go', to: pick('pc-hand-term') });
+  f = await p4.see((x) => x.t?.includes('pc-hand-term'), 3000);
+  await sleep(300);
+  for (const k of ['up', 'down', 'right', 'left', 'enter', 'esc']) await p4.send({ t: 'key', k });
+  const read = () => fs.existsSync(typed) ? fs.readFileSync(typed, 'utf8').trim() : '';
+  await until(() => read().split(' ').length >= 6, 2000);
+  check('터미널에 화살표가 들어감', r.ok && read() === '1b5b41 1b5b42 1b5b43 1b5b44 0d 1b', [r, f.t, read()]);
+  await act({ close: 'pc-hand-term' });
   await p4.send({ t: 'end', ok: true });
   lap('크롬 없이');
 } catch (e) { bad++; console.log('FAIL', e.stack); } finally {
