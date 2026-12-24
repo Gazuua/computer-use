@@ -115,6 +115,7 @@ impl Lanes {
     pub fn handle(&self, who: &str, req: Request) -> Answer {
         let lane = match &req {
             Request::Look { window: Some(w), .. } | Request::Shot { window: w, .. } => self.last(who, Some(if is_phone(w) { Lane::Phone } else { Lane::Pc })),
+            Request::Tidy { .. } => Lane::Phone,
             Request::Approve { code, .. } | Request::Sign { code, .. } | Request::Deny { code } => self.desk.lane(code).unwrap_or(Lane::Pc),
             _ => Lane::Pc,
         };

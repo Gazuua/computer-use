@@ -1,6 +1,7 @@
 //! 상시 실행되는 엔진. 이 PC의 같은 사용자만 파이프로 말을 걸 수 있다.
 #![windows_subsystem = "windows"]
 use pc_engine::chrome::Link;
+use pc_engine::clock::Clock;
 use pc_engine::desk::{Card, Desk};
 use pc_engine::droid::Droid;
 use pc_engine::hand::Hand;
@@ -302,6 +303,10 @@ fn main() -> Result<(), String> {
         std::thread::spawn(move || match Worker::new(lane, s) { Ok(w) => w.serve(jobs), Err(_) => std::process::exit(2) });
     }
 
+    // 시험용 엔진은 시켰을 때만 시계를 본다. 진짜 일정을 가짜 폰에서 하고 했다고 적으면 안 된다
+    let unit = arg("--clock").and_then(|ms| ms.parse().ok()).or(arg("--pipe").is_none().then_some(1000)).map(Duration::from_millis);
+    let mut clock = unit.map(|unit| Clock { lanes: lanes.clone(), desk: desk.clone(), droid: droid.clone(), hand: hand.clone(), unit });
+
     let mut first = FILE_FLAG_FIRST_PIPE_INSTANCE;
     loop {
         let pipe = unsafe {
@@ -309,6 +314,8 @@ fn main() -> Result<(), String> {
                 PIPE_UNLIMITED_INSTANCES, 1 << 16, 1 << 16, 0, Some(&sa))
         };
         if pipe.is_invalid() { return Err("이미 켜져 있거나 파이프를 만들 수 없음".into()); }
+        // 엔진이 하나뿐인 것을 안 다음에 켠다. 둘이 같은 일을 하지 않게
+        if let Some(c) = clock.take() { std::thread::spawn(move || c.serve()); }
         first = FILE_FLAGS_AND_ATTRIBUTES(0);
         let up = unsafe { ConnectNamedPipe(pipe, None) };
         if up.is_err() && unsafe { GetLastError() } != ERROR_PIPE_CONNECTED {

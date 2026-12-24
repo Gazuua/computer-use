@@ -1,0 +1,186 @@
+// 정해진 시각에 스스로 하기 시험: 시험용 엔진 · 중계 · 가짜 폰. 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
+// node tools/test-clock.mjs
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { Phone, poster } from './fake-phone.mjs';
+
+const bin = path.resolve(import.meta.dirname, '../engine/target/release');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-clock-')), saved = path.join(tmp, 'saved');
+const PIPE = '\\\\.\\pipe\\pc-engine-clock', PORT = 7946, HOST = `test.invalid:${PORT}`, LOGIN = 'me@test.invalid', UNIT = 5;
+const env = { ...process.env, PC_PIPE: PIPE, LOCALAPPDATA: tmp, PC_SAVED: saved, PC_COMMANDS: path.join(tmp, 'commands') };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let bad = 0;
+const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(ok ? 'OK  ' : 'FAIL', name, ok ? '' : typeof extra === 'string' ? extra : JSON.stringify(extra)); };
+for (const d of ['pc-relay/app', 'commands', 'saved']) fs.mkdirSync(path.join(tmp, d), { recursive: true });
+fs.writeFileSync(path.join(tmp, 'pc-relay/config.json'), JSON.stringify({ port: PORT, host: HOST, login: LOGIN }));
+fs.writeFileSync(path.join(tmp, 'policy.toml'), 'ask_window = false\n');
+
+const kids = [], up = (exe, args) => { const k = spawn(path.join(bin, exe), args, { env, stdio: 'ignore', windowsHide: true }); kids.push(k); return k; };
+const pc = (...a) => new Promise((done) => {
+  const k = spawn(path.join(bin, 'pc.exe'), a, { env, windowsHide: true, cwd: tmp }); let out = '';
+  k.stdout.on('data', (d) => (out += d)); k.stderr.on('data', (d) => (out += d)); k.on('close', (code) => done({ code, out: out.trim() }));
+});
+const board = () => new Promise((done) => http.get({ host: '127.0.0.1', port: PORT, path: '/api/poll?since=0&wait=0', headers: { Host: HOST, 'Tailscale-User-Login': LOGIN, 'X-Pc-Approve': '1' } }, (r) => { let t = ''; r.on('data', (d) => (t += d)); r.on('end', () => done(JSON.parse(t))); }));
+const until = async (f, ms = 6000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(40); } };
+const news = (name) => until(async () => (await board()).recent?.find((r) => r.what === name && r.news));
+
+const HOME = 'com.sec.android.app.launcher';
+const world = {
+  apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
+  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false,
+  cards() {
+    const card = (n, x) => ({ i: 100 + this.apps.indexOf(n), p: 0, c: 'FrameLayout', d: n, b: [x, 400, x + 600, 1500], f: 'ci' }), far = { i: 90, p: 0, c: 'FrameLayout', v: 'taskView', b: [0, 500, 60, 1400], f: 'ci' };
+    const at = (k) => this.apps[this.view + k];
+    return [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' }, at(2) && far, at(1) && card(at(1), -350), at(0) && card(at(0), 200), at(-1) && card(at(-1), 850), { i: 91, p: 0, c: 'Button', t: '모두 닫기', b: [300, 1700, 700, 1800], f: 'c' }].filter(Boolean);
+  },
+  front(app, pkg) { this.apps = [app, ...this.apps.filter((a) => a !== app)]; this.pkg = pkg; this.view = -1; },
+  nodes() {
+    const btn = (i, t, y) => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' });
+    return [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' }, ...(this.pkg === HOME ? [] : [...(this.broken > 0 ? [] : [btn(2, '받기', 100)]), { i: 4, p: 0, c: 'TextView', t: '총 결제금액 9,900원', b: [0, 400, 900, 450], f: '' }, btn(3, '결제하기', 500)])];
+  },
+  run(j) {
+    const pkg = this.view >= 0 ? HOME : this.pkg;
+    if (j.op === 'state') return { pkg, app: pkg, locked: this.locked, off: this.off, paused: this.paused };
+    if (this.paused) throw new Error('사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함');
+    if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
+    if (j.op === 'open') { this.opened.push(j.what); this.front(j.what, 'com.shop.test'); if (this.leave) setTimeout(() => { this.front('게임', 'com.game.test'); }, 150); return { pkg: 'com.shop.test', app: '가게' }; }
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: this.view >= 0 ? this.cards() : this.nodes() };
+    if (j.op === 'touch' && this.view >= 0) {
+      const [[x, y], [x2, y2]] = j.path;
+      if (y2 < y - 300 && x > 200 && x < 800) { if (this.apps[this.view] !== this.glued) this.apps.splice(this.view, 1); this.view = Math.min(this.view, this.apps.length - 1); }
+      else if (Math.abs(x2 - x) > 200) this.view = Math.max(0, Math.min(this.apps.length - 1, this.view + Math.sign(x2 - x)));
+      return null;
+    }
+    // 단추를 누르면 다른 앱이 딸려 떴다 돌아온다
+    if (j.op === 'act' || j.op === 'touch') { this.pressed.push(j.node ?? j.path); this.apps.splice(1, 0, '딸려 온 앱'); return null; }
+    if (j.op === 'key' && j.key === 'recents') { this.view = this.apps.length ? 0 : -1; return null; }
+    if (j.op === 'key' && j.key === 'back') { this.view = -1; return null; }
+    if (j.op === 'key' && j.key === 'home') { this.homes++; this.pkg = HOME; this.view = -1; this.broken--; return null; }
+    return null;
+  },
+  clear() { Object.assign(this, { apps: ['메모', '메시지', '지도'], view: -1, pkg: HOME, opened: [], pressed: [], homes: 0, broken: 0, leave: false, locked: false, paused: false }); },
+};
+const put = (name, s) => fs.writeFileSync(path.join(saved, `${name}.json`), JSON.stringify(s));
+/** 지금 바로 할 차례인 일정 하나만 둔다 */
+const plan = (name, p) => { const f = path.join(saved, '_when.json'); fs.writeFileSync(f + '.t', JSON.stringify({ [name]: { at: '00:00', since: '', ...p } })); fs.renameSync(f + '.t', f); };
+const ran = () => { try { return JSON.parse(fs.readFileSync(path.join(saved, '_ran.json'), 'utf8')); } catch { return {}; } };
+
+const args = (clock) => ['--pipe', PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', path.join(tmp, 'none.json'), '--droid-file', path.join(tmp, 'droid.json'), ...(clock ? ['--clock', String(UNIT)] : [])];
+try {
+  put('하나', { about: '하나', steps: [{ open: '가게', in: 'phone' }, { click: 'button "받기"', in: 'phone', wait: 500 }] });
+  put('둘', { about: '둘', steps: [{ open: '둘째 가게', in: 'phone' }] });
+  put('셋', { about: '셋', steps: [{ open: '가게', in: 'phone' }, { click: 'button "결제하기"', in: 'phone' }] });
+  put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
+
+  // 정하기
+  check('처음에는 없음', (await pc('when')).out === '정해 둔 것이 없음');
+  let r = await pc('when', '아침', '08:00', '하나', '둘');
+  check('매일 할 일을 정함', r.code === 0 && r.out === '아침: 매일 08:00 하나 · 둘', r.out);
+  r = await pc('when', '월초', '1일', '09:30', '--say', '이자', '옮기는', '날');
+  check('매월 알릴 것을 정함', r.code === 0 && r.out === '월초: 매월 1일 09:30 알림 「이자 옮기는 날」', r.out);
+  check('목록', (await pc('when')).out.split('\n').length === 2);
+  for (const [a, why] of [[['x', '08:00', '없음'], '저장한 명령이 아님'], [['x', '08:00', '값'], '값을 넣어야'], [['x', '8시', '하나'], '08:00 모양'], [['x', '30일', '08:00', '하나'], '28일까지'], [['x', '08:00'], '하나만'], [['x'], '시각이 필요'], [['없음', 'off'], '그런 것이 없음']]) {
+    r = await pc('when', ...a); check(`거절: ${a.join(' ')}`, r.code !== 0 && r.out.includes(why), r.out);
+  }
+  r = await pc('when', '월초', 'off');
+  check('치움', r.code === 0 && !(await pc('when')).out.includes('월초') && (await pc('when')).out.includes('아침'), r.out);
+
+  // 시키지 않은 시험용 엔진은 시계를 보지 않는다
+  world.locked = true;
+  plan('알림', { say: '이자 옮기는 날' });
+  let engine = up('pc-engine.exe', args(false));
+  up('pc-relay.exe', []);
+  await until(async () => (await pc('status')).code === 0);
+  await sleep(600);
+  check('시험용 엔진은 스스로 하지 않음', !ran()['알림']);
+  engine.kill(); await sleep(300);
+  engine = up('pc-engine.exe', args(true));
+  await until(async () => (await pc('status')).code === 0);
+
+  // 알리기
+  let n = await news('알림');
+  check('폰에 알림', n?.place === '이자 옮기는 날' && n.ok && n.end === '완료', n);
+  await sleep(400);
+  check('한 번만', (await board()).recent.filter((x) => x.what === '알림').length === 1 && (await pc('when')).out.includes('이자 옮기는 날'));
+
+  const post = poster(PORT, HOST, LOGIN), me = new Phone(post);
+  await until(async () => (await me.join().catch(() => ({}))).digits);
+  fs.copyFileSync(path.join(tmp, 'pc-relay/droid.json'), path.join(tmp, 'droid.json'));
+  await me.join();
+  me.loop(world);
+
+  // 언제 시작하는지
+  plan('아침', { run: ['하나', '둘'] });
+  await sleep(900);
+  check('잠겨 있으면 기다림', !world.opened.length && !ran()['아침']);
+  Object.assign(world, { locked: false, pkg: 'com.game.test' });
+  await sleep(700);
+  check('다른 앱을 쓰는 중이면 기다림', !world.opened.length);
+  world.pkg = HOME;
+  n = await news('아침');
+  check('홈 화면이 보이면 차례로 함', n?.ok && /^2개 됨 \(\d+초\)$/.test(n.place) && world.opened.join() === '가게,둘째 가게' && world.pressed.length === 1, [n, world.opened, world.pressed]);
+  check('끝나면 홈으로', world.homes === 1 && world.pkg === HOME);
+  check('새로 뜬 앱만 닫음', world.apps.join() === '메모,메시지,지도' && world.view === -1, world.apps);
+  await sleep(700);
+  check('하루에 한 번만', world.opened.length === 2 && ran()['아침'].ok && /^\d{4}-\d\d-\d\d$/.test(ran()['아침'].day), ran());
+
+  // 안 되면 나중에 한 번 더
+  world.clear(); world.broken = 1;
+  plan('다시', { run: ['하나', '둘'] });
+  await until(() => world.homes === 1);
+  await sleep(300);
+  check('안 되면 홈으로 가서 기다림', world.opened.join() === '가게' && !ran()['다시'], world.opened);
+  n = await news('다시');
+  check('조금 뒤 안 된 것부터 다시', n?.ok && n.place.startsWith('2개 됨') && world.opened.join() === '가게,가게,둘째 가게', [n, world.opened]);
+  world.clear(); world.broken = 9;
+  plan('포기', { run: ['하나', '둘'] });
+  n = await news('포기');
+  check('두 번 안 되면 알리고 나머지는 함', n && !n.ok && n.end === '다시 확인' && n.place.startsWith('1개 됨 · 하나: button "받기" 없음') && world.opened.join() === '가게,가게,둘째 가게', [n, world.opened]);
+
+  // 사용자가 폰을 쓰기 시작하면
+  world.clear(); world.leave = true; world.broken = 9;
+  plan('비킴', { run: ['하나'] });
+  await until(() => world.pkg === 'com.game.test');
+  await sleep(1500);
+  check('사용자가 다른 앱으로 가면 홈으로 보내지도 앱을 닫지도 않음', world.homes === 0 && world.apps[0] === '게임' && world.apps.includes('가게') && world.pkg === 'com.game.test' && world.pressed.length === 0, [world.homes, world.pkg]);
+
+  world.clear(); world.paused = true;
+  plan('멈춤', { run: ['하나'] });
+  await sleep(600);
+  check('멈춰 둔 폰은 건드리지 않음', !world.opened.length);
+
+  // 승인이 필요하면
+  world.clear();
+  plan('결제', { run: ['셋', '하나'] });
+  n = await news('결제');
+  const b = await board();
+  check('승인 앞에서 멈추고 나머지는 안 함', n && !n.ok && n.place === '셋: 승인을 기다림 · 안 한 것 하나' && b.opens.length === 1 && !world.pressed.length && world.homes === 0, [n, b.opens, world.homes]);
+  plan('뒤', { run: ['둘'] });
+  await sleep(700);
+  check('기다리는 승인이 있으면 시작하지 않음', world.opened.length === 1 && (await board()).opens.length === 1);
+
+  // 손으로 닫기
+  fs.rmSync(path.join(saved, '_when.json')); world.clear();
+  const go = (...s) => pc('do', JSON.stringify(s));
+  r = await go({ close: '지도', in: 'phone' });
+  check('이름으로 닫기', r.code === 0 && r.out.includes('지도 닫음') && world.apps.join() === '메모,메시지', [r.out, world.apps]);
+  r = await go({ close: '없는 앱', in: 'phone' });
+  check('없으면 까닭을 알림', r.code !== 0 && r.out.includes('최근 앱에 없는 앱이(가) 없음') && world.apps.length === 2, r.out);
+  check('폰을 통째로 닫지는 않음', (await go({ close: 'phone' })).out.includes('이름을 적으세요') && world.apps.length === 2);
+  r = await go({ open: '가게', in: 'phone' }, { click: 'button "받기"' }, { close: 'phone', new: true });
+  check('한 번에 한 것도 새로 뜬 것만 닫음', r.code === 0 && world.apps.join() === '메모,메시지' && r.out.includes('딸려 온 앱'), [r.out, world.apps]);
+  world.glued = '가게';
+  r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
+  check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
+  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 5);
+  me.on = false; me.cur?.cut?.();
+} finally {
+  for (const k of kids) k.kill();
+  await sleep(300);
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log(bad ? `실패 ${bad}개` : '모두 통과');
+process.exit(bad ? 1 : 0);

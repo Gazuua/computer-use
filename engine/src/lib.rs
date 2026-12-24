@@ -1,4 +1,5 @@
 pub mod chrome;
+pub mod clock;
 pub mod desk;
 pub mod droid;
 pub mod eye;

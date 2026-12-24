@@ -5,6 +5,7 @@ mod hand;
 mod photo;
 mod replay;
 mod rounds;
+mod tidy;
 mod web;
 
 use crate::chrome::Link;
@@ -281,6 +282,8 @@ impl Worker {
                     Ok("거절함".into())
                 } else { Err("이미 끝난 요청".into()) }
             }
+            Request::Tidy { start: true } => { self.tidy_start(true); Ok("기억함".into()) }
+            Request::Tidy { .. } => self.tidy_end(true),
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),
@@ -420,6 +423,7 @@ impl Worker {
             self.me.before = before.clone();
             self.me.web.start();
         }
+        self.tidy_ready(steps);
         let mut out = vec![];
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {

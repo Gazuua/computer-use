@@ -2,6 +2,7 @@
 mod cmds;
 mod mcp;
 
+use pc_engine::clock;
 use pc_engine::proto::{Ask, Request, Response};
 use pc_engine::saved::Saved;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,6 +18,9 @@ pc shot <창> [파일.png]
 pc save                      최근에 해낸 단계를 다시 쓸 수 있는 모양으로 보여 줌
 pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\", \"args\", \"steps\"} JSON). 파일이 없으면 지금 내용을 보여 줌.
                              그 앱을 look하면 함께 나옴. 60일 안 쓰면 이름만 나옴. steps를 비워 저장하면 치움
+pc when                      정해진 시각에 스스로 할 일과 마지막 결과
+pc when <이름> [1일] 08:00 <저장한 명령>…    매일(날짜를 적으면 매월) 그 시각에 차례로. 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작
+pc when <이름> [1일] 08:00 --say \"글\"       돌리지 않고 폰에 알리기만. pc when <이름> off로 치움
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
 pc reload                    고친 크롬 확장을 다시 읽음
 pc mcp                       MCP 서버로 켜짐 (Claude가 켬)
@@ -35,6 +39,7 @@ pc status
     key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
 폰: open에 앱 이름이나 주소, in은 phone / key back home recents notifications enter backspace
+    close에 앱 이름과 in phone이면 그 앱을 닫음. {\"close\":\"phone\",\"new\":true}는 이번에 새로 뜬 앱을 모두 닫음
     right는 길게 누르기, drag는 밀기, scroll 3이 한 화면쯤, \"mouse\":true면 손가락으로 누름
 글자를 안 알려 주는 창과 폰 앱은 사진에서 읽음([사진에서 읽음]). 이름 없는 아이콘은 click이나 hover에 \"as\":\"알림\"을 붙여 이름을 기억시킴
 앱도 뒤에 둔 채 조작함. 못 하는 단계만 사용자의 손이 멎기를 기다려 앞에서 하고 쓰던 창을 돌려놓음
@@ -59,7 +64,7 @@ fn connect() -> Result<std::fs::File, String> {
 }
 
 /// 추가 기능이 가릴 수 없는 이름
-const OWN: [&str; 13] = ["look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
+const OWN: [&str; 14] = ["when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
 
 /// 저장한 명령을 그대로 다시 한다. 잘되면 짧게, 멈추면 어디서 왜 멈췄는지까지 돌려준다.
 fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
@@ -91,6 +96,29 @@ fn save(name: Option<&str>, body: Option<Saved>) -> Result<String, String> {
     }
 }
 
+/// 정해진 시각에 할 일을 보거나 정한다.
+fn when(a: &[String]) -> Result<String, String> {
+    let mut all = clock::plans()?;
+    let Some(name) = a.first() else {
+        let ran = clock::ran();
+        let v: Vec<String> = all.iter().map(|(n, p)| format!("{n}: {}{}", p.text(), ran.get(n).map(|r| format!("\n  {} {}", r.day, r.text)).unwrap_or_default())).collect();
+        return Ok(if v.is_empty() { "정해 둔 것이 없음".into() } else { v.join("\n") });
+    };
+    if a.get(1).is_some_and(|x| x == "off") {
+        all.remove(name).ok_or_else(|| format!("그런 것이 없음: {name}"))?;
+        return clock::keep(&all).map(|_| format!("치움: {name}"));
+    }
+    let day = a.get(1).and_then(|d| d.strip_suffix('일')).map(|d| d.parse().map_err(|_| format!("날짜가 아님: {d}일"))).transpose()?;
+    let rest = a.get(1 + day.is_some() as usize..).unwrap_or_default();
+    let (at, rest) = rest.split_first().ok_or("시각이 필요함. 예: pc when 아침 08:00 명령")?;
+    let say = rest.first().is_some_and(|x| x == "--say");
+    let p = clock::Plan { at: at.clone(), day, since: clock::now(), run: if say { vec![] } else { rest.to_vec() }, say: if say { rest[1..].join(" ") } else { String::new() } };
+    p.check()?;
+    let t = format!("{name}: {}", p.text());
+    all.insert(name.clone(), p);
+    clock::keep(&all).map(|_| t)
+}
+
 /// 이것을 부른 Claude Code 세션. 없으면 엔진이 누가 켰는지 거슬러 올라가 찾는다.
 fn who() -> String { ["PC_WHO", "CLAUDE_PID"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default() }
 
@@ -116,6 +144,7 @@ fn main() {
         if let Some(r) = replay(n, &a[1..]) { return match r { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
         if let Some(r) = cmds::run(n, &a[1..]) { std::process::exit(r.unwrap_or_else(|e| fail(e)) as i32) }
     }
+    if a.first().is_some_and(|n| n == "when") { return match when(&a[1..]) { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
     if a.first().is_some_and(|n| n == "save") {
         let body = a.get(2).map(|f| {
             let mut t = String::new();

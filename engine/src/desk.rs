@@ -15,7 +15,8 @@ pub fn now_ms() -> u64 {
 #[derive(Clone, Debug)]
 pub struct Card { pub lane: Lane, pub code: String, pub what: String, pub place: String, pub body: String, pub until: u64 }
 
-struct Done { card: Card, end: String, ok: bool, at: u64, reply: Response }
+/// `news`는 폰에 알림으로도 띄울 것
+struct Done { card: Card, end: String, ok: bool, at: u64, reply: Response, news: bool }
 
 /// `hand`는 사용자가 폰에서 직접 할 일, `live`는 지금 하고 있는 것의 번호
 /// `open`은 먼저 온 것부터, 올린 때의 `rev`와 함께. `busy`는 승인받아 하는 중인 것들
@@ -42,7 +43,7 @@ impl Desk {
     }
 
     fn finish(b: &mut Board, card: Card, end: &str, ok: bool, text: String) {
-        b.done.push_front(Done { card, end: end.into(), ok, at: now_ms(), reply: Response { ok, text, bytes: 0 } });
+        b.done.push_front(Done { card, end: end.into(), ok, at: now_ms(), reply: Response { ok, text, bytes: 0 }, news: false });
         b.done.truncate(KEEP);
         b.rev += 1;
     }
@@ -73,6 +74,19 @@ impl Desk {
         drop(b);
         self.cv.notify_all();
     }
+
+    /// 스스로 한 일의 결과를 폰에 알린다. 기록에도 남는다.
+    pub fn tell(&self, what: &str, text: &str, ok: bool) {
+        let mut b = self.lock();
+        let card = Card { lane: Lane::Pc, code: String::new(), what: what.into(), place: text.into(), body: String::new(), until: 0 };
+        Self::finish(&mut b, card, if ok { "완료" } else { "다시 확인" }, ok, text.into());
+        if let Some(d) = b.done.front_mut() { d.news = true; }
+        drop(b);
+        self.cv.notify_all();
+    }
+
+    /// 그곳에 승인을 기다리는 것이 있는지.
+    pub fn asking(&self, lane: Lane) -> bool { self.lock().open.iter().any(|(_, c)| c.lane == lane) }
 
     /// 사용자가 폰에서 직접 할 일을 올린다.
     pub fn offer(&self, card: Card) {
@@ -152,7 +166,7 @@ impl Desk {
             "hand": b.hand.as_ref().map(card),
             "live": b.live,
             "recent": b.done.iter().map(|d| serde_json::json!({
-                "code": d.card.code, "what": d.card.what, "place": d.card.place, "end": d.end, "ok": d.ok, "at": d.at,
+                "code": d.card.code, "what": d.card.what, "place": d.card.place, "end": d.end, "ok": d.ok, "at": d.at, "news": d.news,
             })).collect::<Vec<_>>(),
         })
     }
@@ -211,6 +225,19 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(1));
         assert!(b["open"].is_null() && b["recent"][0]["end"] == "만료");
         assert!(d.take("bbbb").is_none());
+    }
+
+    #[test]
+    fn news_wakes_the_phone_and_stays_in_the_record() {
+        let d = Desk::new();
+        let rev = d.board(0, Duration::ZERO)["rev"].as_u64().unwrap();
+        d.open(card("aaaa", 60_000));
+        d.tell("아침 일", "3개 됨", true);
+        let b = d.board(rev, Duration::from_secs(5));
+        assert!(b["recent"][0]["what"] == "아침 일" && b["recent"][0]["place"] == "3개 됨" && b["recent"][0]["news"] == true);
+        assert!(b["open"]["code"] == "aaaa" && d.asking(Lane::Pc) && !d.asking(Lane::Phone));
+        d.done(d.take("aaaa").unwrap(), "승인", true, "됨".into());
+        assert_eq!(d.board(0, Duration::ZERO)["recent"][0]["news"], false);
     }
 
     #[test]

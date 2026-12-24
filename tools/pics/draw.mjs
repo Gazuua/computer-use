@@ -13,7 +13,7 @@ const ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (ws.o
 let n = 0; const wait = new Map(); ws.onmessage = (e) => { const m = JSON.parse(e.data); wait.get(m.id)?.(m.result); };
 const cdp = (method, params = {}) => new Promise((r) => { wait.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
 await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 772, deviceScaleFactor: 3, mobile: true });
-for (const p of ['home', 'send', 'all', 'pin', 'coins', 'coins2', 'visit', 'got']) {
+for (const p of ['home', 'send', 'all', 'pin', 'cart', 'cart2', 'visit', 'got']) {
   await cdp('Page.navigate', { url: 'about:blank' }); await cdp('Page.navigate', { url: `${pathToFileURL(path.join(here, 'bank.html'))}#${p}` });
   await new Promise((r) => setTimeout(r, 500));
   const { data } = await cdp('Page.captureScreenshot', { format: 'jpeg', quality: 82 });

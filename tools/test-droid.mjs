@@ -321,53 +321,57 @@ try {
   world.black = false;
 
   // 되풀이: 목록의 것을 하나씩 눌러 들어갔다 나온다
-  const walk = { each: 'text "*원"', beside: 'text "페이지 방문하면"', except: 'text "단추 놀이"', on: 'text "오늘의 동전"', clear: 'text "확인"', repeat: [{ wait: 50 }] };
+  const walk = { each: 'text "*원"', beside: 'text "값이 내렸어요"', except: 'text "단추 세트"', on: 'text "장보기 목록"', clear: 'text "확인"', repeat: [{ wait: 50 }] };
   const trip = () => ({ got: [], taps: [], opened: 0, backs: 0, away: '' });
   let at = trip();
   const inside = (p, [x, y, x2, y2]) => p[0] >= x && p[0] < x2 && p[1] >= y && p[1] < y2;
-  const spots = { coins: [[738, 600, 972, 702, 'ride'], [738, 1209, 972, 1311, 'button'], [738, 1818, 972, 1920, 'coupon']], coins2: [[738, 1209, 972, 1311, 'bag']], got: [[144, 1038, 936, 1194, 'ok']] };
+  const spots = { cart: [[738, 600, 972, 702, 'ride'], [738, 1209, 972, 1311, 'button'], [738, 1818, 972, 1920, 'apple']], cart2: [[738, 1209, 972, 1311, 'bag']], got: [[144, 1038, 936, 1194, 'ok']] };
   world.tour = (j) => {
     if (at.away) {
       if (j.op === 'state') return { pkg: at.away, app: '다른 앱', locked: false };
       if (j.op === 'tree') return { w: 1080, h: 2316, pkg: at.away, app: '다른 앱', title: '', nodes: [{ i: 1, c: 'TextView', t: '다른 앱의 1원', b: [0, 100, 1000, 200], f: 'c' }] };
       if (j.op === 'open') { at.opened++; at.away = ''; return { app: '시험은행', pkg: 'com.bank.test' }; }
+      if (j.op === 'key') { at.backs++; if (!at.stay) at.away = ''; return null; }
     }
     if (j.op === 'touch') {
       const hit = (spots[world.bank] || []).find((b) => inside(j.path[0], b))?.[4] || `${world.bank} ${j.path[0]}`;
       at.taps.push(hit);
-      if (hit === 'coupon') { at.got.push(hit); world.bank = 'visit'; } else if (hit === 'bag') { at.got.push(hit); at.away = 'com.shop.test'; } else if (hit === 'ok') world.bank = 'coins';
+      if (hit === 'apple') { at.got.push(hit); world.bank = 'visit'; } else if (hit === 'bag') { at.got.push(hit); at.away = 'com.shop.test'; } else if (hit === 'ok') world.bank = 'cart';
       return null;
     }
     if (j.op === 'key') { at.backs++; if (world.bank === 'visit') world.bank = 'got'; return null; }
-    if (j.op === 'scroll') { if (world.bank === 'coins') world.bank = j.down ? 'coins2' : 'coins'; return 1; }
+    if (j.op === 'scroll') { if (world.bank === 'cart') world.bank = j.down ? 'cart2' : 'cart'; return 1; }
   };
-  world.bank = 'coins';
+  world.bank = 'cart';
   const t1 = Date.now();
   o = await did(walk);
   console.log(o.split('\n')[0], `${Date.now() - t1}ms`);
-  check('받을 것만 하나씩 들어갔다 나옴', at.got.join() === 'coupon,bag' && at.taps.join() === 'coupon,ok,bag' && at.backs === 1 && at.opened === 1 && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  check('받을 것만 하나씩 들어갔다 나옴', at.got.join() === 'apple,bag' && at.taps.join() === 'apple,ok,bag' && at.backs === 2 && at.opened === 0 && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  world.bank = 'cart2'; at = { ...trip(), stay: true }; await pc('look', 'phone');
+  o = await did(walk);
+  check('뒤로가 안 먹는 앱에서는 하던 앱을 열어 돌아옴', at.taps.join() === 'bag' && at.backs === 3 && at.opened === 1 && o.includes('1개'), JSON.stringify(at) + o);
   const flat = world.tour;
-  world.tour = (j) => { if (j.op === 'scroll' && world.bank === 'coins2') { world.bank = 'visit'; return 1; } return flat(j); };
-  world.bank = 'coins'; at = trip();
+  world.tour = (j) => { if (j.op === 'scroll' && world.bank === 'cart2') { world.bank = 'visit'; return 1; } return flat(j); };
+  world.bank = 'cart'; at = trip();
   o = await did(walk);
-  check('목록을 지나쳐 on이 안 보이면 끝으로 봄', at.taps.join() === 'coupon,ok,bag' && world.bank === 'visit' && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  check('목록을 지나쳐 on이 안 보이면 끝으로 봄', at.taps.join() === 'apple,ok,bag' && world.bank === 'visit' && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
   world.tour = (j) => { if (j.op === 'key' && world.bank === 'visit') return null; return flat(j); };
-  world.bank = 'coins'; at = trip(); await pc('look', 'phone');
+  world.bank = 'cart'; at = trip(); await pc('look', 'phone');
   o = await did(walk);
-  check('못 돌아오면 멈추고 그때까지 누른 것을 알림', at.taps.join() === 'coupon' && o.includes('repeat 실패') && o.includes('그 전에 누른 것 1개 (페이지 방문하면 반값 쿠폰 구경 2원)'), JSON.stringify(at) + o);
+  check('못 돌아오면 멈추고 그때까지 누른 것을 알림', at.taps.join() === 'apple' && o.includes('repeat 실패') && o.includes('그 전에 누른 것 1개 (값이 내렸어요 반값 사과 상자 200원)'), JSON.stringify(at) + o);
   world.tour = flat; world.bank = 'visit'; at = trip(); await pc('look', 'phone');
   o = await did({ repeat: [{ wait: 1 }], clear: 'text "확인"', until: 'text "없는 글"', max: 5 });
   check('닫히지 않는 단추를 계속 누르지 않음', at.taps.length <= 4 && o.includes('닫히지 않음'), JSON.stringify(at) + o);
-  world.bank = 'coins2'; at = trip(); await pc('look', 'phone');
-  o = await did({ repeat: [{ click: 'text "3원"' }], on: 'text "오늘의 동전"', until: 'button "다른 앱의 1원"', max: 3 });
+  world.bank = 'cart2'; at = trip(); await pc('look', 'phone');
+  o = await did({ repeat: [{ click: 'text "300원"' }], on: 'text "장보기 목록"', until: 'button "다른 앱의 1원"', max: 3 });
   check('끝난 화면이면 on이 없어도 되돌아가지 않음', at.taps.join() === 'bag' && !at.opened && !at.backs && o.includes('1번 하고 끝남'), JSON.stringify(at) + o);
   at = trip(); world.bank = 'home'; await pc('look', 'phone');
   o = await did(walk);
   check('정한 화면이 아니면 금액이 있어도 안 누름', !at.taps.length && !at.backs && o.includes('화면이 아니라서') && o.includes('실패'), JSON.stringify(at) + o);
-  world.bank = 'coins'; at = trip();
+  world.bank = 'cart'; at = trip();
   o = await did({ ...walk, max: 1 });
-  check('max까지만 하고 목록으로 돌아와 있음', at.taps.join() === 'coupon,ok' && world.bank === 'coins' && o.includes('max까지만'), JSON.stringify(at) + o);
-  world.bank = 'coins'; at = trip();
+  check('max까지만 하고 목록으로 돌아와 있음', at.taps.join() === 'apple,ok' && world.bank === 'cart' && o.includes('max까지만'), JSON.stringify(at) + o);
+  world.bank = 'cart'; at = trip();
   const tour = world.tour;
   world.tour = (j) => { if (j.op === 'touch') { at.taps.push('x'); at.away = 'com.sec.android.app.launcher'; return null; } return tour(j); };
   o = await did(walk);

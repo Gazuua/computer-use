@@ -13,11 +13,11 @@ const head = (t) => `<div class="r" style="padding:22px 20px 16px"><h1>${t}</h1>
 const row = (a, b) => `<div class="r" style="padding:12px 0;border-top:1px solid #e6e9ef"><small>${a}</small><span>${b}</span></div>`;
 const tabs = `<div class="t">${[['홈', '<path d="M3 11 12 4l9 7v9H3z"/>'], ['상품', '<path d="M5 8h14v12H5zM9 8a3 3 0 0 1 6 0"/>'], ['혜택', '<path d="M4 9h16v11H4zM12 9v11M8 5l4 4 4-4"/>'], ['전체', '<path d="M4 7h16M4 12h16M4 17h16"/>']].map(([n, d]) => `<div>${svg(d)}${n}</div>`).join('')}</div>`;
 const card = (c, how, name, won) => `<div class="c" style="padding:0 0 18px;overflow:hidden"><div style="height:112px;background:${c}"></div><div class="r" style="padding:18px 18px 0"><div><small>${how}</small><div style="margin-top:3px">${name}</div></div><div class="b" style="flex:none;width:78px;height:34px">${won}</div></div></div>`;
-const coins = head('오늘의 동전') + card('#33507a', '미션 완료하면', '새 자전거 타 보기', '7원') + card('#20242b', '페이지 방문하면', '단추 놀이', '1원') + card('#2f6b3a', '페이지 방문하면', '반값 쿠폰 구경', '2원');
+const cart = head('장보기 목록') + card('#33507a', '곧 들어와요', '제주 감귤 한 봉지', '700원') + card('#20242b', '값이 내렸어요', '단추 세트', '100원') + card('#2f6b3a', '값이 내렸어요', '반값 사과 상자', '200원');
 const pages = {
-  coins, visit: head('쿠폰 안내') + '<div class="c">이번 주 반값 쿠폰을 모아 보세요</div><div class="go">확인</div>',
-  coins2: head('오늘의 동전') + card('#2f6b3a', '페이지 방문하면', '반값 쿠폰 구경', '참여 완료') + card('#7a4a33', '페이지 방문하면', '여행 가방 구경', '3원') + '<div class="c"><h1 style="font-size:16px">확인해 주세요</h1></div>',
-  got: `${coins}<div style="position:absolute;inset:0;background:rgba(0,0,0,.72)"></div><div class="c" style="position:absolute;left:12px;right:12px;top:290px;text-align:center"><div style="margin-bottom:18px">2원을 받았어요</div><div class="go" style="position:static">확인</div></div>`,
+  cart, visit: head('사과 이야기') + '<div class="c">이번 주에 딴 사과를 모았어요</div><div class="go">확인</div>',
+  cart2: head('장보기 목록') + card('#2f6b3a', '값이 내렸어요', '반값 사과 상자', '담기 완료') + card('#7a4a33', '값이 내렸어요', '여행 가방 세트', '300원') + '<div class="c"><h1 style="font-size:16px">확인해 주세요</h1></div>',
+  got: `${cart}<div style="position:absolute;inset:0;background:rgba(0,0,0,.72)"></div><div class="c" style="position:absolute;left:12px;right:12px;top:290px;text-align:center"><div style="margin-bottom:18px">하나 담았어요</div><div class="go" style="position:static">확인</div></div>`,
   home: head('홈') + `<div class="c r"><span>모으기 이자</span><small style="color:#1a7fe0">1,204원 받기</small></div>
     <div class="c"><div class="r"><small style="color:#20242b">주거래계좌 000-123-456789</small>${dots}</div><b>512,340원</b><div class="r" style="gap:8px;margin-top:20px"><div class="b">가져오기</div><div class="b">이체하기</div></div></div>
     <div class="c"><div class="r"><small>12월 쓴 돈</small><span>98,700원</span></div></div><div class="c"><h1 style="font-size:17px">내 자산</h1></div>` + tabs,

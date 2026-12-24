@@ -25,7 +25,7 @@ struct Live { sid: String, keys: Keys, turn: u64, polling: bool, at: Instant, ab
 struct Job { id: u64, text: Vec<u8>, sent: bool }
 
 #[derive(Default)]
-struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64 }
+struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64, used: Option<Instant>, opened: String }
 
 /// `file`은 등록된 폰의 공개 열쇠.
 /// `turn`은 시키는 차례. 폰은 한 번에 하나만 한다.
@@ -116,6 +116,7 @@ impl Droid {
         if !self.known() { return Err("조작할 폰이 등록돼 있지 않음".into()); }
         let mut s = self.lock();
         s.count += 1;
+        if op != "state" { s.used = Some(Instant::now()); }
         let id = s.count;
         args["id"] = json!(id);
         args["op"] = json!(op);
@@ -125,6 +126,7 @@ impl Droid {
         let t = Instant::now();
         loop {
             if s.back.as_ref().is_some_and(|b| b.0 == id) && let Some((_, mut v, blob)) = s.back.take() {
+                if op == "open" && let Some(p) = v["value"]["pkg"].as_str() { s.opened = p.into(); }
                 return if v["ok"] == true { Ok((v["value"].take(), blob)) } else { Err(v["error"].as_str().unwrap_or("폰의 답이 이상함").to_string()) };
             }
             let sent = s.job.as_ref().is_some_and(|j| j.sent);
@@ -136,6 +138,12 @@ impl Droid {
             s = self.cv.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
+
+    /// 마지막으로 폰을 보거나 누른 지 얼마나 됐는지.
+    pub fn idle(&self) -> Duration { self.lock().used.map_or(Duration::MAX, |t| t.elapsed()) }
+
+    /// 마지막으로 연 앱.
+    pub fn opened(&self) -> String { self.lock().opened.clone() }
 
     /// 폰이 붙을 때 알려 준 것 (이름, 앱 버전).
     pub fn about(&self) -> Value { self.lock().live.as_ref().map(|l| l.about.clone()).unwrap_or_default() }

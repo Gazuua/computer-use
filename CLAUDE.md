@@ -13,6 +13,6 @@
 
 ## 만들기 · 시험
 - `cd engine && cargo build --release`, 이어서 `cargo clippy --release --all-targets` · `cargo test --release`
-- `node tools/test-chrome.mjs` · `node tools/test-droid.mjs` · `node tools/test-phone.mjs` · `node tools/test-term.mjs`. `node tools/test-screen.mjs` · `node tools/test-hand.mjs` · `node tools/test-quiet.mjs` · `node tools/test-chrome-front.mjs` · `node tools/test-saved.mjs` · `node tools/test-photo.mjs`. 창을 앞에 띄우는 것(phone, term, hand, quiet, front, saved, photo)은 하나씩, 나머지는 함께 돌려도 된다. hand · quiet · front · photo는 진짜 마우스를 쓴다.
+- `node tools/test-chrome.mjs` · `node tools/test-droid.mjs` · `node tools/test-clock.mjs` · `node tools/test-phone.mjs` · `node tools/test-term.mjs`. `node tools/test-screen.mjs` · `node tools/test-hand.mjs` · `node tools/test-quiet.mjs` · `node tools/test-chrome-front.mjs` · `node tools/test-saved.mjs` · `node tools/test-photo.mjs`. 창을 앞에 띄우는 것(phone, term, hand, quiet, front, saved, photo)은 하나씩, 나머지는 함께 돌려도 된다. hand · quiet · front · photo는 진짜 마우스를 쓴다.
 - 설치: `engine\target\release\pc-engine.exe --install` (관리자). 시험이 도는 중에는 하지 않는다. 확장을 고쳤으면 `pc reload`.
 - 폰 앱: `node tools/apk.mjs`(승인), `node tools/apk.mjs ctl`(폰 조작). Gradle 데몬을 남기지 않고 SDK에 새로 설치하지 않는다.

@@ -48,7 +48,8 @@ struct Screen {
     keyboard: bool,
     rolls: Vec<u64>,
     items: Vec<Item>,
-    /// 화면의 세로 길이
+    /// 화면의 가로와 세로 길이
+    wide: i32,
     tall: i32,
     /// 요소를 알려 주지 않아 사진에서 읽었다
     photo: bool,
@@ -75,6 +76,8 @@ pub(super) struct Mine {
     scale: f64,
     /// 이번에 보낸 단계들을 시작할 때 화면이 보여 준 그대로인지 봤다
     sure: bool,
+    /// 새로 뜬 앱을 가려낼 때 견줄 것 (tidy.rs)
+    before: Option<super::tidy::Before>,
 }
 
 /// 단계가 가리키는 것
@@ -230,6 +233,8 @@ pub(super) fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
     p.any(&all) || p.swapped().is_some_and(|q| q.any(&all)) || p.any(&seen(&misread(p, els)))
 }
 
+/// 다른 앱에서 나올 때 「뒤로」를 누르는 수. 안 되면 하던 앱을 연다
+const BACKS: u32 = 3;
 /// each가 끝을 찾으며 미는 화면 수
 const SCREENS: u32 = 40;
 const AWAY: &str = "on에 적은 화면이 아니라서 누르지 않고 멈춤";
@@ -269,6 +274,13 @@ impl Worker {
         if !["tree", "state"].contains(&op) { self.mob.read = None; }
         self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v)
     }
+
+    // 최근 앱 화면을 다루는 쪽(tidy.rs)이 쓴다
+    pub(super) fn droid_calm_look(&mut self) -> R<()> { self.droid_read(true).map(|_| ()) }
+    pub(super) fn droid_items(&self) -> &[Item] { &self.me.mob.now.items }
+    pub(super) fn droid_size(&self) -> (i32, i32) { (self.me.mob.now.wide, self.me.mob.now.tall) }
+    pub(super) fn droid_key(&mut self, key: &str) -> R<()> { self.droid("key", json!({ "key": key })).map(|_| ()) }
+    pub(super) fn droid_before(&mut self) -> &mut Option<super::tidy::Before> { &mut self.me.mob.before }
 
     pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.me.mob.now.pkg) }
 
@@ -311,7 +323,7 @@ impl Worker {
             let n = *self.mob.refs.entry(e.node).or_insert_with(|| { let n = self.next_ref; self.next_ref += 1; n });
             out.push((n, e.clone()));
         }
-        self.me.mob.now = Screen { app: s("app"), pkg, title: s("title"), keyboard: v["ime"] == true, rolls: if photo { vec![] } else { rolls(&v) }, items, tall: v["h"].as_i64().unwrap_or(0) as i32, photo, blind };
+        self.me.mob.now = Screen { app: s("app"), pkg, title: s("title"), keyboard: v["ime"] == true, rolls: if photo { vec![] } else { rolls(&v) }, items, wide: v["w"].as_i64().unwrap_or(0) as i32, tall: v["h"].as_i64().unwrap_or(0) as i32, photo, blind };
         self.mob.read = Some((Instant::now(), self.who.clone(), out.clone()));
         Ok(out)
     }
@@ -553,8 +565,23 @@ impl Worker {
         let pkg = self.droid_app()?;
         // 우리가 누른 것으로는 홈 화면에 가지 않는다
         if pkg != home && pkg.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
-        if pkg == home { self.droid("key", json!({ "key": "back" }))?; } else { self.droid("open", json!({ "what": home }))?; }
-        self.record(if pkg == home { "key" } else { "open" }, &Ok("돌아옴".into()));
+        // 다른 앱으로 넘어갔어도 「뒤로」로 나온다. 브라우저는 그때 이번에 열린 탭을 닫는다
+        let mut at = pkg;
+        for _ in 0..if at == home { 1 } else { BACKS } {
+            self.droid_key("back")?;
+            if at == home { break; }
+            let t = Instant::now();
+            loop {
+                sleep(120);
+                let now = self.droid_app()?;
+                if now != at && !now.is_empty() { at = now; break; }
+                if t.elapsed() > Duration::from_millis(900) { break; }
+            }
+            if at == home || at.contains("launcher") { break; }
+        }
+        let back = at == home;
+        if !back { self.droid("open", json!({ "what": home }))?; }
+        self.record(if back { "key" } else { "open" }, &Ok("돌아옴".into()));
         Ok(())
     }
 
@@ -628,7 +655,7 @@ impl Worker {
         self.consent(Consent { what, place, facts: facts(&lines) })
     }
 
-    fn touch(&mut self, path: &[(i32, i32)], ms: u64, times: u32, hold: u64) -> R<()> {
+    pub(super) fn touch(&mut self, path: &[(i32, i32)], ms: u64, times: u32, hold: u64) -> R<()> {
         let path: Vec<[i32; 2]> = path.iter().map(|(x, y)| [*x, *y]).collect();
         self.droid("touch", json!({ "path": path, "ms": ms, "times": times, "hold": hold })).map(|_| ())
     }
@@ -768,7 +795,11 @@ impl Worker {
             return Ok(format!("phone \"{}\" {}", v["app"].as_str().unwrap_or(""), v["pkg"].as_str().unwrap_or("")));
         }
         if s.focus.is_some() { return self.droid("wake", json!({})).map(|_| "폰 화면을 켬".into()); }
-        if s.close.is_some() { return Err("폰 앱은 key home으로 나가세요".into()); }
+        if let Some(what) = &s.close {
+            if s.new { return self.tidy_end(false); }
+            if is_phone(what) { return Err("닫을 앱의 이름을 적으세요. 이번에 새로 뜬 것을 모두 닫으려면 \"new\":true. 그냥 나가려면 key home".into()); }
+            return self.shut_app(what);
+        }
         if let Some(q) = &s.wait_for {
             let (t, wants) = (Instant::now(), replay::wants(q));
             let limit = Duration::from_millis(s.wait.unwrap_or(8000).min(60_000));
@@ -893,18 +924,18 @@ mod tests {
     fn walks_a_list_one_by_one() {
         let shown = |name: &str| -> Vec<(u32, Item)> { drawn(name).into_iter().enumerate().map(|(i, e)| (i as u32, e)).collect() };
         let p = |s: &str| vec![Pick::parse(s).unwrap()];
-        let (a, b) = (shown("coins"), shown("coins2"));
+        let (a, b) = (shown("cart"), shown("cart2"));
         let want = p("text \"*원\"");
         let next = |els: &[(u32, Item)], only: &[Pick], not: &[Pick], done: &[Vec<String>], tall| next_of(els, &want[0], only, not, done, tall).map(|i| els[i].1.name.clone());
-        let (visit, game) = (p("text \"페이지 방문하면\""), p("text \"단추 놀이\""));
-        assert_eq!(next(&a, &[], &[], &[], 2316).as_deref(), Some("7원"));
-        assert_eq!(next(&a, &visit, &[], &[], 2316).as_deref(), Some("1원"));
-        assert_eq!(next(&a, &visit, &game, &[], 2316).as_deref(), Some("2원"));
+        let (visit, game) = (p("text \"값이 내렸어요\""), p("text \"단추 세트\""));
+        assert_eq!(next(&a, &[], &[], &[], 2316).as_deref(), Some("700원"));
+        assert_eq!(next(&a, &visit, &[], &[], 2316).as_deref(), Some("100원"));
+        assert_eq!(next(&a, &visit, &game, &[], 2316).as_deref(), Some("200원"));
         // 화면이 거기서 잘렸으면 아직 누르지 않는다
         assert_eq!(next(&a, &visit, &game, &[], 1930), None);
-        let done = vec![vec!["페이지 방문하면".to_string(), "반값 쿠폰 구경".into(), "2원".into()]];
+        let done = vec![vec!["값이 내렸어요".to_string(), "반값 사과 상자".into(), "200원".into()]];
         assert_eq!(next(&a, &visit, &game, &done, 2316), None);
-        assert_eq!(next(&b, &visit, &game, &done, 2316).as_deref(), Some("3원"));
+        assert_eq!(next(&b, &visit, &game, &done, 2316).as_deref(), Some("300원"));
         let of = |v: &[(u32, Item)]| v.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>();
         assert!(moved(&of(&a), &of(&b), true) && !moved(&of(&b), &of(&b), true) && !moved(&of(&a), &of(&a), false));
     }

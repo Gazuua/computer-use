@@ -19,15 +19,17 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** 알림: 승인할 것(「승인」 · 「거절」) · 늘 떠 있는 연결 알림 */
+/** 알림: 승인할 것(「승인」 · 「거절」) · 정해진 시각에 한 일의 결과 · 늘 떠 있는 연결 알림 */
 final class Notices {
     private Notices() {}
 
     static final int LINK_ID = 1;
     private static final int ASK_ID = 2; // 꼬리표(tag) = 승인 번호
     private static final int HAND_ID = 3; // 직접 할 일 (꼬리표는 같다)
+    private static final int NEWS_ID = 4; // 꼬리표는 일의 이름. 같은 일은 새것으로 바뀐다
+    private static final long FRESH_MS = 12 * 3600_000L; // 오래 끊겼다 붙으면 지난 소식은 기록에서만 본다
     private static final int FEW = 4; // 지문 창 하나에 다 보이는 줄 수
-    private static final String CH_ASK = "ask", CH_LINK = "link";
+    private static final String CH_ASK = "ask", CH_NEWS = "news", CH_LINK = "link";
 
     private static NotificationManager nm(Context c) {
         return c.getSystemService(NotificationManager.class);
@@ -37,6 +39,7 @@ final class Notices {
         NotificationChannel ask = new NotificationChannel(CH_ASK, "승인", NotificationManager.IMPORTANCE_HIGH);
         ask.enableVibration(true);
         nm(c).createNotificationChannel(ask);
+        nm(c).createNotificationChannel(new NotificationChannel(CH_NEWS, "한 일", NotificationManager.IMPORTANCE_DEFAULT));
         NotificationChannel link = new NotificationChannel(CH_LINK, "연결", NotificationManager.IMPORTANCE_LOW);
         link.setShowBadge(false);
         nm(c).createNotificationChannel(link);
@@ -90,9 +93,26 @@ final class Notices {
                 .addAction(new Notification.Action.Builder((Icon) null, "열기", go).build()).build());
     }
 
+    /** 스스로 한 일의 결과: 새것만 한 번씩 */
+    private static void news(Context c) {
+        JSONArray a = Board.get().optJSONArray("recent");
+        long told = Prefs.told(c), last = told;
+        for (int i = a == null ? -1 : a.length() - 1; i >= 0; i--) { // 오래된 것부터
+            JSONObject o = a.optJSONObject(i);
+            long at = o == null || !o.optBoolean("news") ? 0 : o.optLong("at");
+            if (at <= told || at < System.currentTimeMillis() - FRESH_MS) continue;
+            last = Math.max(last, at);
+            String text = o.optString("place");
+            nm(c).notify(o.optString("what"), NEWS_ID, base(c, CH_NEWS).setContentTitle(o.optString("what")).setContentText(text)
+                    .setStyle(new Notification.BigTextStyle().bigText(text)).setWhen(at).setShowWhen(true).setAutoCancel(true).setContentIntent(open(c, null)).build());
+        }
+        if (last != told) Prefs.setTold(c, last);
+    }
+
     /** 지금 승인할 것에 알림을 맞춘다: 새것은 띄우고 · 끝난 것은 지운다 */
     static void sync(Context c) {
         hand(c);
+        news(c);
         JSONArray a = Board.opens();
         List<String> codes = new ArrayList<>();
         for (int i = 0; i < a.length(); i++) codes.add(a.optJSONObject(i).optString("code"));

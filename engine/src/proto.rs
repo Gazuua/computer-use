@@ -33,6 +33,8 @@ pub enum Request {
     Html { target: String, up: u32 },
     /// 크롬 탭 속의 표를 칸 그대로. 답은 [{"title", "rows": [[글]]}] 모양의 JSON.
     Table { target: String },
+    /// 폰에 지금 떠 있는 앱을 기억하거나(`start`), 그 뒤에 새로 뜬 앱을 모두 닫는다. 여러 `do`에 걸친 일에 쓴다.
+    Tidy { start: bool },
     Shot { window: String, max: Option<u32> },
     /// 크롬이 켠 pc-bridge가 처음에 한 번 보낸다. 그 뒤로 이 파이프는 크롬 확장과의 연결이 된다.
     Bridge,
