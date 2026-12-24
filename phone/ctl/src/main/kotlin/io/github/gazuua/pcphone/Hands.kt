@@ -132,9 +132,9 @@ class Hands : AccessibilityService() {
         }
     }
 
-    private fun until(ms: Long, ok: () -> Boolean): Boolean {
+    private fun until(ms: Long, step: Long = 40, ok: () -> Boolean): Boolean {
         val end = SystemClock.uptimeMillis() + ms
-        while (!ok()) { if (SystemClock.uptimeMillis() > end) return false; Thread.sleep(40) }
+        while (!ok()) { if (SystemClock.uptimeMillis() > end) return false; Thread.sleep(step) }
         return true
     }
 
@@ -297,8 +297,9 @@ class Hands : AccessibilityService() {
             went++
             acted = SystemClock.uptimeMillis()
             // 미끄러지는 동안에는 소식이 이어진다. 그림이 뒤늦게 뜨는 것은 기다리지 않는다. 소식을 주지 않는 앱은 넉넉히 기다린다
-            until(350) { slid >= from }
-            if (slid >= from) until(900) { SystemClock.uptimeMillis() - slid >= 120 }
+            // 안드로이드는 미끄러진다는 소식을 0.1초에 한 번만 준다. 그보다 짧게 기다리면 움직이는 중에 읽는다
+            until(350, 10) { slid >= from }
+            if (slid >= from) until(900, 10) { SystemClock.uptimeMillis() - slid >= 120 }
         }
         return went
     }
