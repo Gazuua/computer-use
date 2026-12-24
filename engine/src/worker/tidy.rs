@@ -9,6 +9,9 @@ const OURS: [&str; 4] = ["PC 승인", "폰 조작", "io.github.gazuua.pcapprove"
 
 pub(super) fn ours(name: &str) -> bool { OURS.iter().any(|o| same(o, name)) }
 
+/// 넘긴 뒤에도 그대로인지. 멎은 자리는 한두 점씩 다르다.
+fn still(a: &[Item], b: &[Item]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.name == b.name && a.at.iter().zip(&b.at).all(|(x, y)| (x - y).abs() <= 12)) }
+
 /// 시작할 때 떠 있던 앱들. `held`면 여러 `do`에 걸쳐 쓴다.
 pub(super) struct Before { names: Vec<String>, held: bool }
 
@@ -27,6 +30,8 @@ impl Worker {
 
     /// 최근 앱을 연다. 카드가 나타날 때까지 잠깐 기다린다. 끝까지 없으면 빈 목록.
     fn recents(&mut self) -> R<Vec<Item>> {
+        // 이미 떠 있는데 또 누르면 앞에 쓰던 앱으로 넘어간다. 홈으로 나갔다가 연다
+        if self.droid_front()?.contains("launcher") && self.cards().is_ok_and(|v| !v.is_empty()) { self.droid_key("home")?; self.droid_calm_look()?; }
         self.droid_key("recents")?;
         let t = Instant::now();
         loop {
@@ -35,11 +40,11 @@ impl Worker {
         }
     }
 
-    /// 카드들을 옆으로 `dx`만큼 민다. 오른쪽으로 밀면 더 오래된 것이 나온다.
-    fn slide(&mut self, dx: i32) -> R<()> {
+    /// 카드들을 옆으로 `dx`만큼 `ms` 동안 민다. 오른쪽으로 밀면 더 오래된 것이 나온다. 빨리 밀면 미끄러져 더 간다.
+    fn slide(&mut self, dx: i32, ms: u64) -> R<()> {
         let (wide, tall) = self.droid_size();
         let (x, y) = (wide / 2 - dx / 2, tall / 2);
-        self.touch(&[(x, y), (x + dx, y)], 350, 1, 0)
+        self.touch(&[(x, y), (x + dx, y)], ms, 1, 0)
     }
 
     /// 떠 있는 앱의 이름을 모두 읽고 하던 화면으로 돌아온다.
@@ -49,20 +54,22 @@ impl Worker {
         for _ in 0..TURNS {
             for c in &now { if !names.contains(&c.name) { names.push(c.name.clone()); } }
             if now.is_empty() { break; }
-            self.slide(wide / 2)?;
+            self.slide(wide / 2, 350)?;
             let next = self.cards()?;
-            if next == now { break; }
+            if still(&next, &now) { break; }
             now = next;
         }
         self.droid_key("back")?;
         Ok(names)
     }
 
-    /// `which`에 맞는 앱을 닫는다. 닫은 것과 못 닫은 것.
-    fn shut(&mut self, which: &dyn Fn(&str) -> bool) -> R<(Vec<String>, Vec<String>)> {
+    /// `which`에 맞는 앱을 닫는다. `one`이면 하나 닫고 끝낸다. 닫은 것과 못 닫은 것.
+    fn shut(&mut self, which: &dyn Fn(&str) -> bool, one: bool) -> R<(Vec<String>, Vec<String>)> {
         let (mut done, mut stuck): (Vec<String>, Vec<String>) = (vec![], vec![]);
         let mut now = self.recents()?;
         let (wide, tall) = self.droid_size();
+        // 한 장 넘기는 거리는 최근 앱의 모양마다 다르다. 넘어간 것을 보고 맞춘다
+        let (mut pace, mut tune, mut last) = (wide * 37 / 100, wide / 12, 0);
         for _ in 0..TURNS {
             halted()?;
             let hit = now.iter().find(|c| which(&c.name) && !ours(&c.name) && !stuck.contains(&c.name)).cloned();
@@ -71,23 +78,32 @@ impl Worker {
                 Some(c) => {
                     let (x, y) = c.center();
                     let off = wide / 2 - x;
-                    // 옆의 카드는 가운데 것에 가려 있다. 가운데로 가져온 다음 민다
-                    if off.abs() > wide / 6 { self.slide(off.signum() * off.abs().clamp(wide / 4, wide / 2))?; } else { self.touch(&[(x, y), (x, y - tall * 2 / 5)], 180, 1, 0)?; }
-                    let next = self.cards()?;
-                    if off.abs() <= wide / 6 {
+                    // 옆의 카드는 가운데 것에 가려 있다. 한 장씩 가운데로 가져온 다음 민다
+                    if off.abs() > wide / 10 {
+                        self.slide(off.signum() * pace, 600)?;
+                        let next = self.cards()?;
+                        let by = if still(&next, &now) { 1 } else if next.iter().any(|n| n.name == c.name && (wide / 2 - n.center().0) * off.signum() < -wide / 10) { -1 } else { 0 };
+                        if by == 1 && pace > wide * 6 / 10 { stuck.push(c.name.clone()); }
+                        if by * last < 0 { tune = (tune / 2).max(8); }
+                        if by != 0 { last = by; pace += by * tune; }
+                        next
+                    } else {
+                        self.touch(&[(x, y), (x, y - tall * 2 / 5)], 180, 1, 0)?;
+                        let next = self.cards()?;
                         if count(&next, &c.name) < count(&now, &c.name) { done.push(c.name.clone()); } else { stuck.push(c.name.clone()); }
-                    } else if next == now { stuck.push(c.name.clone()); }
-                    next
+                        next
+                    }
                 }
                 None if now.is_empty() => break,
                 None => {
-                    self.slide(wide / 2)?;
+                    self.slide(wide / 2, 350)?;
                     let next = self.cards()?;
-                    if next == now { break; }
+                    if still(&next, &now) { break; }
                     next
                 }
             };
             now = next;
+            if one && !done.is_empty() { break; }
         }
         self.droid_key("home")?;
         Ok((done, stuck))
@@ -95,7 +111,7 @@ impl Worker {
 
     /// 이름으로 닫기.
     pub(super) fn shut_app(&mut self, name: &str) -> R<String> {
-        let (done, stuck) = self.shut(&|n| same(n, name))?;
+        let (done, stuck) = self.shut(&|n| same(n, name), true)?;
         match (done.is_empty(), stuck.is_empty()) { (false, _) => Ok(format!("{} 닫음", done[0])), (_, false) => Err(format!("{name}이(가) 닫히지 않음")), _ => Err(format!("최근 앱에 {name}이(가) 없음")) }
     }
 
@@ -115,7 +131,7 @@ impl Worker {
     /// 기억한 뒤에 새로 뜬 앱을 모두 닫는다.
     pub(super) fn tidy_end(&mut self, last: bool) -> R<String> {
         let Some(b) = self.droid_before().take() else { return Ok("떠 있던 앱을 몰라 닫지 않음".into()) };
-        let r = self.shut(&|n| !b.names.iter().any(|x| same(x, n)));
+        let r = self.shut(&|n| !b.names.iter().any(|x| same(x, n)), false);
         if b.held && !last { *self.droid_before() = Some(b); }
         let (done, stuck) = r?;
         let mut t = if done.is_empty() { "새로 뜬 앱 없음".into() } else { format!("{} 닫음", done.join(" · ")) };

@@ -323,6 +323,8 @@ impl Worker {
     pub(super) fn droid_items(&self) -> &[Item] { &self.me.mob.now.items }
     pub(super) fn droid_size(&self) -> (i32, i32) { (self.me.mob.now.wide, self.me.mob.now.tall) }
     pub(super) fn droid_key(&mut self, key: &str) -> R<()> { self.droid("key", json!({ "key": key })).map(|_| ()) }
+    /// 지금 앞에 있는 앱. 화면을 읽지 않아 빠르다
+    pub(super) fn droid_front(&mut self) -> R<String> { Ok(self.droid("state", json!({}))?["pkg"].as_str().unwrap_or("").into()) }
     pub(super) fn droid_before(&mut self) -> &mut Option<super::tidy::Before> { &mut self.me.mob.before }
 
     pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.me.mob.now.pkg) }
@@ -873,6 +875,8 @@ impl Worker {
                 if key == "enter" && let Some(e) = self.me.mob.now.items.iter().find(|e| e.kind != "edit" && e.line.contains("[포커스]")).cloned() { self.droid_gate(&e.names)?; }
             }
             self.droid("key", json!({ "key": key }))?;
+            // 우리가 넘긴 화면이다. 이어서 하는 단계를 사용자가 넘긴 것으로 보지 않는다
+            if matches!(key, "home" | "recents" | "notifications") { self.me.mob.sure = true; }
             return Ok(key.into());
         }
         if let Some(what) = &s.open {

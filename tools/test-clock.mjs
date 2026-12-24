@@ -39,7 +39,7 @@ const world = {
   front(app, pkg) { this.apps = [app, ...this.apps.filter((a) => a !== app)]; this.pkg = pkg; this.view = -1; },
   nodes() {
     const btn = (i, t, y) => ({ i, p: 0, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' });
-    return [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' }, ...(this.pkg === HOME ? [] : [...(this.broken > 0 ? [] : [btn(2, '받기', 100)]), { i: 4, p: 0, c: 'TextView', t: '총 결제금액 9,900원', b: [0, 400, 900, 450], f: '' }, btn(3, '결제하기', 500)])];
+    return [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' }, ...(this.pkg === HOME ? [btn(9, '전화', 1800)] : [...(this.broken > 0 ? [] : [btn(2, '받기', 100)]), { i: 4, p: 0, c: 'TextView', t: '총 결제금액 9,900원', b: [0, 400, 900, 450], f: '' }, btn(3, '결제하기', 500)])];
   },
   run(j) {
     const pkg = this.view >= 0 ? HOME : this.pkg;
@@ -51,11 +51,13 @@ const world = {
     if (j.op === 'touch' && this.view >= 0) {
       const [[x, y], [x2, y2]] = j.path;
       if (y2 < y - 300 && x > 200 && x < 800) { if (this.apps[this.view] !== this.glued) this.apps.splice(this.view, 1); this.view = Math.min(this.view, this.apps.length - 1); }
-      else if (Math.abs(x2 - x) > 200) this.view = Math.max(0, Math.min(this.apps.length - 1, this.view + Math.sign(x2 - x)));
+      // 겹쳐 쌓이는 모양에서는 조금 밀면 제자리로, 많이 밀면 두 장씩 넘어간다
+      else { const far = Math.abs(x2 - x), n = this.stack ? (far < this.stack ? 0 : far < this.stack + 40 ? 1 : 2) : +(far > 200); this.view = Math.max(0, Math.min(this.apps.length - 1, this.view + n * Math.sign(x2 - x))); }
       return null;
     }
     // 단추를 누르면 다른 앱이 딸려 떴다 돌아온다
     if (j.op === 'act' || j.op === 'touch') { this.pressed.push(j.node ?? j.path); this.apps.splice(1, 0, '딸려 온 앱'); return null; }
+    if (j.op === 'key' && j.key === 'recents' && this.view >= 0) { this.front(this.apps[0], 'com.shop.test'); return null; } // 두 번 누르면 앞의 앱으로
     if (j.op === 'key' && j.key === 'recents') { this.view = this.apps.length ? 0 : -1; return null; }
     if (j.op === 'key' && j.key === 'back') { this.view = -1; return null; }
     if (j.op === 'key' && j.key === 'home') { this.homes++; this.pkg = HOME; this.view = -1; this.broken--; return null; }
@@ -65,7 +67,7 @@ const world = {
 };
 const put = (name, s) => fs.writeFileSync(path.join(saved, `${name}.json`), JSON.stringify(s));
 /** 지금 바로 할 차례인 일정 하나만 둔다 */
-const plan = (name, p) => { const f = path.join(saved, '_when.json'); fs.writeFileSync(f + '.t', JSON.stringify({ [name]: { at: '00:00', since: '', ...p } })); fs.renameSync(f + '.t', f); };
+const plan = (name, p) => { const f = path.join(saved, '_when.json'); fs.writeFileSync(f + '.t', JSON.stringify({ [name]: { at: '00:00', since: '', ...p } })); for (let i = 0; ; i++) try { return fs.renameSync(f + '.t', f); } catch (e) { if (i > 40) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); } }; // 엔진이 읽는 순간에는 바꿀 수 없다
 const ran = () => { try { return JSON.parse(fs.readFileSync(path.join(saved, '_ran.json'), 'utf8')); } catch { return {}; } };
 
 const args = (clock) => ['--pipe', PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', path.join(tmp, 'none.json'), '--droid-file', path.join(tmp, 'droid.json'), ...(clock ? ['--clock', String(UNIT)] : [])];
@@ -159,8 +161,8 @@ try {
   await sleep(600);
   check('멈춰 둔 폰은 건드리지 않음', !world.opened.length);
 
-  // 승인이 필요하면
-  world.clear();
+  // 승인이 필요하면. 멈춤부터 풀면 앞의 일정이 시작될 수 있다
+  fs.rmSync(path.join(saved, '_when.json')); await sleep(300); world.clear();
   plan('결제', { run: ['셋', '하나'] });
   n = await news('결제');
   const b = await board();
@@ -179,10 +181,22 @@ try {
   check('폰을 통째로 닫지는 않음', (await go({ close: 'phone' })).out.includes('이름을 적으세요') && world.apps.length === 2);
   r = await go({ open: '가게', in: 'phone' }, { click: 'button "받기"' }, { close: 'phone', new: true });
   check('한 번에 한 것도 새로 뜬 것만 닫음', r.code === 0 && world.apps.join() === '메모,메시지' && r.out.includes('딸려 온 앱'), [r.out, world.apps]);
+  await go({ open: '가게', in: 'phone' });
+  r = await go({ key: 'recents', in: 'phone' }, { click: 'button "모두 닫기"' });
+  check('우리가 넘긴 화면에서는 이어서 누름', r.code === 0 && world.pressed.includes(91), r.out);
+  r = await go({ close: '메시지', in: 'phone' });
+  check('최근 앱이 떠 있어도 닫음', r.code === 0 && r.out.includes('메시지 닫음') && !world.apps.includes('메시지'), [r.out, world.apps]);
+  for (const stack of [330, 250, 450]) {
+    Object.assign(world, { apps: ['메모', '메시지', '지도', '날씨', '음악', '사진'], view: -1, pkg: HOME, stack });
+    r = await go({ close: '음악', in: 'phone' }, { close: '메시지', in: 'phone' });
+    check(`겹쳐 쌓인 카드에서도 그것만 닫음 (${stack})`, r.code === 0 && world.apps.join() === '메모,지도,날씨,사진', [r.out, world.apps]);
+  }
+  world.stack = 0;
+  world.clear(); world.apps = ['메모', '메시지'];
   world.glued = '가게';
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
-  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 6);
+  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 6, fs.readFileSync(path.join(saved, '_log.txt'), 'utf8'));
   me.on = false; me.cur?.cut?.();
 } finally {
   for (const k of kids) k.kill();
