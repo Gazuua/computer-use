@@ -71,12 +71,13 @@ function watch(tab) {
   acting ||= Date.now();
   if (net?.tab === tab) return;
   unwatch();
-  const open = new Set(), only = { urls: ['<all_urls>'], tabId: tab, types: ['xmlhttprequest'] };
-  const on = (d) => { open.add(d.requestId); }, off = (d) => { open.delete(d.requestId); };
+  // 스크립트는 광고가 끝없이 부르기도 해서 따로 센다
+  const open = new Set(), code = new Set(), only = { urls: ['<all_urls>'], tabId: tab, types: ['xmlhttprequest', 'script'] };
+  const on = (d) => { (d.type === 'script' ? code : open).add(d.requestId); }, off = (d) => { open.delete(d.requestId); code.delete(d.requestId); };
   chrome.webRequest.onBeforeRequest.addListener(on, only);
   chrome.webRequest.onCompleted.addListener(off, only);
   chrome.webRequest.onErrorOccurred.addListener(off, only);
-  net = { tab, open, stop() { chrome.webRequest.onBeforeRequest.removeListener(on); chrome.webRequest.onCompleted.removeListener(off); chrome.webRequest.onErrorOccurred.removeListener(off); } };
+  net = { tab, open, code, stop() { chrome.webRequest.onBeforeRequest.removeListener(on); chrome.webRequest.onCompleted.removeListener(off); chrome.webRequest.onErrorOccurred.removeListener(off); } };
 }
 function unwatch() { net?.stop(); net = null; }
 
@@ -118,19 +119,20 @@ async function loaded(tab, ms) {
   return t;
 }
 
-/** 화면이 더 바뀌지 않고 나간 통신도 끝날 때까지 */
-async function quiet(tab) {
+/** 화면이 더 바뀌지 않고 나간 통신도 끝날 때까지. idle = 아무것도 하지 않았다 */
+async function quiet(tab, idle) {
   const start = Date.now(), busy = () => net?.tab === tab && net.open.size > 0;
   let last = -1, moved = start;
   for (;;) {
     const p = await page(tab, null, 'pulse', [], 2500).catch((e) => { if (/답하지 않음/.test(e.message)) throw e; return { n: -2 }; });
     const now = Date.now();
     if (p.n !== last) { last = p.n; moved = now; }
-    // 뒤에 있는 탭은 타이머가 1초에 한 번만 돈다. 그만큼 지켜봐야 한다
-    if (now - moved >= (p.hidden ? 1050 : 120) && !busy() && !p.bare) return;
+    // 뒤에 있는 탭은 타이머가 1초에 한 번만 돈다. 그만큼 지켜봐야 한다. 누른 뒤 새 글이 와서 멎었으면 다 온 것으로 본다
+    const came = p.fresh && !(net?.tab === tab && net.code.size);
+    if ((now - moved >= (p.hidden && !idle ? 1050 : 120) || came && p.still >= 300) && !busy() && !p.bare) return;
     // 끝나지 않는 통신(실시간 연결 등)이나 계속 움직이는 화면에 붙잡히지 않게
     if (now - start > (busy() || p.bare ? 5000 : p.hidden ? 3000 : 1500)) return;
-    await sleep(p.hidden ? 150 : 120);
+    await sleep(came ? 60 : p.hidden ? 150 : 120);
   }
 }
 
@@ -235,7 +237,7 @@ const ops = {
 
   /** 하던 일이 끝나고 화면이 잠잠해질 때까지 */
   async settle({ tab, wait = 10_000 }) {
-    const from = (acting || Date.now()) - 50;
+    const from = (acting || Date.now()) - 50, idle = !acting;
     const was = await chrome.tabs.get(tab);
     acting = 0;
     const child = () => born.findLast((b) => b.opener === tab && b.at >= from)?.id;
@@ -243,7 +245,7 @@ const ops = {
     let now = child() ?? tab, t;
     for (;;) {
       t = await loaded(now, wait);
-      await quiet(now);
+      await quiet(now, idle);
       // 새 탭은 늦게 생기기도 한다 (쿠팡의 상품)
       const late = child();
       if (late && late !== now) { now = late; continue; }

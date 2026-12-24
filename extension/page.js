@@ -368,7 +368,7 @@
     }
     // 승인 판단에 쓴 이름이 그사이 바뀌었으면 누르지 않는다
     if (JSON.stringify(probe(id).names) !== JSON.stringify(seen)) throw new Error('누르기 직전에 이름이 바뀜. look을 다시 하세요');
-    later(() => press(t, m, times));
+    later(() => { expect(t); press(t, m, times); });
     return seen[0] || '';
   }
 
@@ -550,8 +550,18 @@
 
   const go = (n) => { later(() => history.go(n)); };
 
-  let moves = 0;
-  new MutationObserver((m) => { moves += m.length; }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-expanded'] });
+  let moves = 0, movedAt = 0, fresh = false, until = 0;
+  const restless = new WeakMap(); // 누르지 않아도 움직이던 곳과 그때 (시계, 넘어가는 광고)
+  const says = (n) => n.nodeType === 3 ? !!n.data.trim() : n.nodeType === 1 && !/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(n.nodeName) && !!n.textContent.trim();
+  /** 이제 누른다. 새 글이 오는지 본다. 새 탭으로 가는 링크는 탭이 늦게 생길 수 있어 보지 않는다 */
+  const expect = (el) => { fresh = false; until = el.closest('a[target]:not([target=_self])') ? 0 : performance.now() + 6000; };
+  new MutationObserver((m) => {
+    const now = performance.now();
+    moves += m.length;
+    movedAt = now;
+    if (now > until) { for (const r of m) restless.set(r.target, now); return; }
+    fresh ||= m.some((r) => !(restless.get(r.target) > until - 16_000) && (r.type === 'characterData' ? says(r.target) : [...r.addedNodes].some(says)));
+  }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-expanded'] });
   /** 표를 칸 그대로. 합친 칸은 걸친 자리마다 채우고, 자리만 잡는 표(배치용)는 뺀다 */
   function tables() {
     const SEL = 'table,[role=table],[role=grid],[role=treegrid]', shown = (e) => e.checkVisibility({ visibilityProperty: true });
@@ -591,8 +601,8 @@
     return { list };
   }
 
-  /** 화면이 움직인 횟수, 뒤에 있는지, 막 열려서 아직 비어 있는지 */
-  const pulse = () => ({ n: moves, hidden: document.hidden, bare: performance.now() < 8000 && !!document.querySelector('script[src]') && (document.body?.innerText || '').trim().length < 60 });
+  /** 화면이 움직인 횟수, 멎은 지 얼마나 됐는지, 누른 뒤 새 글이 왔는지, 뒤에 있는지, 막 열려서 아직 비어 있는지 */
+  const pulse = () => ({ n: moves, still: performance.now() - movedAt, fresh, hidden: document.hidden, bare: performance.now() < 8000 && !!document.querySelector('script[src]') && (document.body?.innerText || '').trim().length < 60 });
 
   globalThis.__pc = { read, probe, click, set, type, active, key, hover, scroll, at, html, awake, view, place, go, pulse, tables };
 })();

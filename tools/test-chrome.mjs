@@ -71,11 +71,17 @@ customElements.define('my-box',class extends HTMLElement{connectedCallback(){con
   '/search': (u) => html('검색 결과', `<h2>'${u.searchParams.get('q')}' 검색 결과</h2><ul>${Array.from({ length: 400 }, (_, i) => card(i + 1)).join('')}</ul>`),
   '/pop': html('창 여는 가게', `<button onclick="setTimeout(()=>window.open('/item?n=77'),50)">상품 창</button>`),
   '/shop/cart': html('장바구니', `<button onclick="this.nextSibling.textContent=' 주문서로'">총 1개 상품 구매하기</button><i></i><button onclick="this.nextSibling.textContent=' 결제됨'">바로 결제하기</button><i></i>`),
+  '/spa': html('바뀌는 가게', `<p id=clock>시계 0</p><div id=box>처음 글</div>
+    <button onclick="box.innerHTML='<p>바로 온 글</p>'">바로</button><button onclick="box.innerHTML='<p>받는 중</p>';fetch('/late').then(r=>r.text()).then(t=>box.textContent=t)">뼈대부터</button>
+    <button onclick="this.className='on';setTimeout(()=>box.innerHTML='<p>타이머 글</p>',400)">타이머로</button>
+    <button onclick="box.innerHTML='<p>껍데기</p>';document.head.append(Object.assign(document.createElement('script'),{src:'/chunk.js'}))">조각으로</button>
+    <script>let n=0;setInterval(()=>clock.textContent='시계 '+(++n),500)</script>`),
   '/slow': html('느린 페이지', '<p>다 왔음</p>'),
 };
 const web = http.createServer(async (q, r) => {
   const u = new URL(q.url, 'http://x'), p = pages[u.pathname];
   if (u.pathname === '/slow') await sleep(1200);
+  if (u.pathname === '/chunk.js') { await sleep(700); r.setHeader('content-type', 'text/javascript'); return r.end("box.innerHTML='<p>조각에서 온 글</p>'"); }
   if (u.pathname === '/late') { await sleep(1800); return r.end('늦게 온 내용'); }
   r.writeHead(p ? 200 : 404, { 'content-type': 'text/html' }).end(typeof p === 'function' ? p(u) : p || '');
 });
@@ -197,6 +203,20 @@ try {
   check('슬라이더 옮기기', /"탐색" = "(29\d|30\d)초"/.test(r.out) && r.out.includes('소리 7'), r.out);
   check('슬라이더에 글은 거절', (await act({ set: ref('"탐색"', o6), text: '많이' })).code !== 0);
 
+  // 뒤에 있는 탭: 새 글이 와서 멎었으면 바로, 아니면 늦게 올 것을 기다린다
+  const spa = (await act({ open: `${URL0}/spa`, in: t2 })).out, took = (o) => +(o.match(/확인 (\d+)ms/)?.[1] ?? 9999);
+  await sleep(1200);
+  r = await act({ click: ref('"바로"', spa) });
+  check('바로 바뀐 화면은 바로 넘어감', r.out.includes('바로 온 글') && took(r.out) < 900, r.out);
+  r = await act({ click: ref('"뼈대부터"', spa) });
+  check('뼈대가 먼저 떠도 내용까지 기다림', r.out.includes('늦게 온 내용'), r.out);
+  r = await act({ click: ref('"조각으로"', spa) });
+  check('나중에 받는 스크립트까지 기다림', r.out.includes('조각에서 온 글'), r.out);
+  r = await act({ click: ref('"타이머로"', spa) });
+  check('시계가 움직여도 늦게 오는 글을 기다림', r.out.includes('타이머 글'), r.out);
+  const from = Date.now();
+  r = await act({ click: 'button "없는 단추"', in: t2 });
+  check('없는 것을 오래 찾지 않음', r.code !== 0 && r.out.includes('없음') && Date.now() - from < 5000, `${Date.now() - from}ms ${r.out}`);
   r = await act({ open: `${URL0}/pop`, in: t2 });
   r = await act({ click: ref('상품 창', r.out) });
   console.log('스크립트로 여는 창:', r.out.replaceAll('\n', ' | ').slice(0, 300));

@@ -6,6 +6,8 @@ use crate::proto::Lines;
 
 /// 앱의 요소나 창이 나타나기를 기다리는 시간. 단계에 wait가 있으면 그만큼
 const PATIENT: Duration = Duration::from_secs(5);
+/// 첫 단계인데 화면이 이만큼 그대로면 줄을 잘못 적은 것이다
+pub(super) const HOPELESS: Duration = Duration::from_secs(2);
 /// 건너뛴 까닭
 pub(super) const HERE: &str = "이미 있어 건너뜀";
 const NONE: &str = "없어서 건너뜀";
@@ -55,6 +57,7 @@ impl Worker {
         self.me.cur = Some(w);
         let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(PATIENT));
         let mut shot: Option<droid::Item> = None;
+        let (mut last, mut since) = (vec![], Instant::now());
         loop {
             halted()?;
             let v = self.view(w, false)?;
@@ -87,7 +90,9 @@ impl Worker {
                         None => match v.pics { Some(Err(x)) => format!("{e}. {x}"), _ => e },
                     };
                     shot = None;
-                    if t.elapsed() > limit { return Err(format!("{spec} {e}")); }
+                    let ids: Vec<u32> = els.iter().map(|(n, _)| *n).collect();
+                    if ids != last { (last, since) = (ids, Instant::now()); }
+                    if t.elapsed() > limit || self.opening && self.patience.is_none() && since.elapsed() > HOPELESS { return Err(format!("{spec} {e}")); }
                     sleep(100);
                 }
             }

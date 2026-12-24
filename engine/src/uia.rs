@@ -59,6 +59,13 @@ fn timed_out(e: &windows::core::Error) -> bool {
     e.code().0 as u32 == 0x80131505
 }
 
+/// 이름. 그림만 있는 단추처럼 이름이 없으면 마우스를 올렸을 때 뜨는 설명을 쓴다.
+fn called(name: String, help: impl FnOnce() -> String, kind: UIA_CONTROLTYPE_ID) -> String {
+    let own = squeeze(&name, 120);
+    let control = [UIA_ButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_RadioButtonControlTypeId, UIA_EditControlTypeId, UIA_ComboBoxControlTypeId, UIA_SliderControlTypeId, UIA_MenuItemControlTypeId, UIA_TabItemControlTypeId, UIA_HyperlinkControlTypeId];
+    if own.is_empty() && control.contains(&kind) { squeeze(&help(), 80) } else { own }
+}
+
 impl Uia {
     pub fn new() -> Result<Uia, String> {
         unsafe {
@@ -77,6 +84,7 @@ impl Uia {
                     UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
                     UIA_ValueValuePropertyId, UIA_ToggleToggleStatePropertyId, UIA_SelectionItemIsSelectedPropertyId,
                     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ClassNamePropertyId, UIA_AutomationIdPropertyId,
+                    UIA_HelpTextPropertyId,
                 ] {
                     c.AddProperty(p)?;
                 }
@@ -159,7 +167,7 @@ impl Uia {
                 hwnd,
                 rid: self.runtime_id(e),
                 kind: e.CachedControlType().unwrap_or_default(),
-                name: e.CachedName().map(|b| squeeze(&b.display().to_string(), 120)).unwrap_or_default(),
+                name: called(word(e.CachedName()), || word(e.CachedHelpText()), e.CachedControlType().unwrap_or_default()),
                 value: (has_value && !password)
                     .then(|| e.GetCachedPropertyValue(UIA_ValueValuePropertyId).ok())
                     .flatten()
@@ -203,7 +211,8 @@ impl Uia {
     pub fn focused(&self) -> Option<(String, bool)> {
         unsafe {
             let e = self.auto.GetFocusedElement().ok()?;
-            let name = e.CurrentName().map(|b| b.display().to_string()).unwrap_or_default();
+            let word = |b: windows::core::Result<BSTR>| b.map(|b| b.display().to_string()).unwrap_or_default();
+            let name = called(word(e.CurrentName()), || word(e.CurrentHelpText()), e.CurrentControlType().unwrap_or_default());
             Some((name, e.CurrentIsPassword().is_ok_and(|b| b.as_bool())))
         }
     }
@@ -411,5 +420,19 @@ impl El {
 
     pub fn has_focus(&self) -> bool {
         unsafe { self.el.CurrentHasKeyboardFocus() }.is_ok_and(|b| b.as_bool())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nameless_controls_use_their_tooltip() {
+        let name = |n: &str, h: &str, k| called(n.into(), || h.into(), k);
+        assert_eq!(name("", "재생 (F3)", UIA_ButtonControlTypeId), "재생 (F3)");
+        assert_eq!(name("저장", "파일로 저장", UIA_ButtonControlTypeId), "저장");
+        // 묶음이나 글에까지 붙이면 없던 줄이 생긴다
+        assert_eq!(name("", "도움말", UIA_GroupControlTypeId), "");
     }
 }

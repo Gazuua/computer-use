@@ -104,6 +104,8 @@ pub struct Worker {
     cursor: (i32, i32),
     /// 이 단계가 가리키는 것이 나타나기를 기다릴 시간
     patience: Option<Duration>,
+    /// 이번에 시킨 일의 첫 단계. 화면이 바뀔 까닭이 없으니 없는 것을 오래 찾지 않는다
+    opening: bool,
     /// 찾는 동안 이 가운데 하나가 보이면 이 단계는 건너뛴다
     skip: Vec<Pick>,
     /// 방금 멈춘 동작에 필요한 승인
@@ -227,7 +229,7 @@ impl Worker {
             lane, pol: s.pol, desk: s.desk, link: s.link, hand: s.hand, web: web::Web::default(), link_phone: s.droid, mob: droid::Mob::default(), phone: s.phone, uia: (lane == Lane::Pc).then(Uia::new).transpose()?, log: s.log, recents: s.recents,
             who: String::new(), me: Mine::default(), others: Each::default(), wins: HashMap::new(), refs: HashMap::new(), next_ref: 1, els: HashMap::new(),
             pics: HashMap::new(), pic_refs: HashMap::new(), taken: vec![], named: None,
-            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, skip: vec![], wanted: None, pending: None, granted: None,
+            typed: (0, String::new()), front: None, cursor: (0, 0), patience: None, opening: false, skip: vec![], wanted: None, pending: None, granted: None,
         })
     }
 
@@ -432,6 +434,7 @@ impl Worker {
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {
             let verb = s.verb();
+            self.opening = first && i == 0;
             let r = verb.clone().and_then(|_| halted()).and_then(|_| self.once(s));
             let v = verb.unwrap_or("?");
             self.record(v, &r);

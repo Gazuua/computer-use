@@ -255,13 +255,22 @@ impl Worker {
             if within.is_none() { tab = n; }
         }
         let (t, mut was, limit) = (Instant::now(), None, self.patience.unwrap_or(Duration::from_secs(8)));
+        // 아무것도 하지 않은 화면이 그대로면 줄을 잘못 적은 것이다. 끝까지 기다리지 않는다
+        let (mut last, mut since) = (vec![], Instant::now());
         loop {
             halted()?;
             // 넘어가는 중에는 읽지 못할 수 있다
             let why = match self.web_read(tab, false) {
                 Err(e) => e,
                 Ok(v) => match p.one(&seen(&v.els)) {
-                    Err(e) => { was = None; e }
+                    Err(e) => {
+                        was = None;
+                        // 시계처럼 글만 바뀌는 것은 치지 않는다
+                        let ids: Vec<u32> = v.els.iter().map(|(n, _)| *n).collect();
+                        if ids != last || v.tab.loading { (last, since) = (ids, Instant::now()); }
+                        if self.opening && self.patience.is_none() && since.elapsed() > replay::HOPELESS { return Err(format!("{spec} {e}")); }
+                        e
+                    }
                     Ok(i) => {
                         let (n, e) = v.els[i].clone();
                         if was == Some(n) {
