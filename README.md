@@ -24,12 +24,12 @@
 flowchart TB
     C["Claude"] -- "MCP 또는 명령" --> T["pc"]
     T -- "파이프" --> E["pc-engine<br/>관리자 권한"]
-    E -- "UI Automation" --> W["Windows 앱"]
-    E -- "파이프" --> B["pc-bridge"]
     E -- "파이프" --- R["pc-relay<br/>보통 권한"]
-    B -- "Native Messaging" --> X["크롬 확장"]
+    E -- "파이프" --> B["pc-bridge"]
+    E -- "UI Automation" --> W["Windows 앱"]
     R -- "Tailscale" --- P["승인 앱"]
     R -- "Tailscale" --- H["폰 조작 앱"]
+    B -- "Native Messaging" --> X["크롬 확장"]
 ```
 
 무엇을 누르고 언제 승인을 물을지는 엔진이 정하고, 나머지는 말을 나르거나 시킨 것만 합니다. 엔진은 네트워크 포트를 열지 않고, 폰과는 보통 권한으로 도는 중계를 거칩니다.
