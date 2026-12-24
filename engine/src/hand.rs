@@ -33,6 +33,7 @@ const HOLD: Duration = Duration::from_secs(8);
 const LONG: usize = 2000;
 /// 폰에 맞춘 창의 높이
 const TALL: f64 = 1200.0;
+const NO_SHOT: &str = "창을 찍을 수 없음";
 const KEYS: [&str; 13] = ["enter", "backspace", "tab", "shift+tab", "esc", "delete", "up", "down", "left", "right", "pageup", "pagedown", "ctrl+a"];
 const GONE: &str = "원격 화면이 끝남";
 const PICK: &str = "「화면」에서 볼 창을 고르세요";
@@ -363,6 +364,8 @@ impl Hand {
                 Ok(None) => {}
                 Err(e) if l.over.load(SeqCst) => return Err(if e.is_empty() { GONE.into() } else { GONE.to_string() }),
                 Err(e) if e == "창이 닫힘" => { self.finish(&l, "완료", true, "창이 닫혀 끝남. look으로 확인하세요"); return Err(GONE.into()); }
+                // 닫히는 중인 창은 잠깐 앞에 남아 있다. 곧 돌아갈 창이 앞으로 온다
+                Err(e) if e == NO_SHOT && t.elapsed() < Duration::from_secs(1) => {}
                 Err(e) => return Ok(l.keys.seal("frame", &pack(&json!({ "s": since, "e": e, "pick": l.main.load(SeqCst) == 0 }), &[]))),
             }
             std::thread::sleep(Duration::from_millis(30));
@@ -376,7 +379,7 @@ impl Hand {
         let w = self.front(l)?;
         let at = win::with_popups(w);
         let (cw, ch) = ((at.right - at.left).max(0) as usize, (at.bottom - at.top).max(0) as usize);
-        if cw < 2 || ch < 2 { return Err("창을 찍을 수 없음".into()); }
+        if cw < 2 || ch < 2 { return Err(NO_SHOT.into()); }
         let k = (LONG as f64 / cw.max(ch) as f64).min(1.0);
         let (nw, nh) = (((cw as f64 * k) as usize).max(1), ((ch as f64 * k) as usize).max(1));
         let px = shot::shrink(&shot::screen(at)?, cw, ch, nw, nh);
