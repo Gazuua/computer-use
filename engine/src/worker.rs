@@ -453,7 +453,7 @@ impl Worker {
         let acted = t.elapsed().as_millis();
         match &pc {
             Some((user, busy, before)) => { out.extend(self.changes(before, ok)); self.give_back(*user, *busy, before); }
-            None => out.extend(self.droid_changes(ok, steps.last().is_some_and(|s| s.click.is_some() || s.key.as_deref() == Some("enter")))),
+            None => out.extend(self.droid_changes(ok, steps.last())),
         }
         out.push(format!("({acted}ms + 확인 {}ms)", t.elapsed().as_millis() - acted));
         Response { ok, text: out.join("\n"), bytes: 0 }

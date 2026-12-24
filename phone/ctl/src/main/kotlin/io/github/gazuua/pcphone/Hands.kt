@@ -55,6 +55,7 @@ class Hands : AccessibilityService() {
     private val nodes = HashMap<Long, AccessibilityNodeInfo>()
     private var count = System.currentTimeMillis() * 1000
     @Volatile private var moved = 0L // 화면이 마지막으로 바뀐 때
+    @Volatile private var slid = 0L // 목록이 마지막으로 미끄러진 때
     private var acted = 0L // 마지막으로 누르거나 민 때
     private lateinit var pill: Pill
     private lateinit var wake: PowerManager.WakeLock
@@ -71,7 +72,9 @@ class Hands : AccessibilityService() {
 
     /** 무엇이 바뀌었는지는 보지 않는다. 화면이 가라앉았는지만 안다 */
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        if (e.packageName != packageName) moved = SystemClock.uptimeMillis()
+        if (e.packageName == packageName) return
+        moved = SystemClock.uptimeMillis()
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) slid = moved
     }
 
     override fun onInterrupt() {}
@@ -293,9 +296,9 @@ class Hands : AccessibilityService() {
             } else if (n?.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) != true) return went
             went++
             acted = SystemClock.uptimeMillis()
-            // 미끄러지는 동안에는 바뀌었다는 소식이 이어진다. 소식을 주지 않는 앱은 넉넉히 기다린다
-            calm(120, 200, acted + 900)
-            if (moved < from) Thread.sleep((acted + 350 - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            // 미끄러지는 동안에는 소식이 이어진다. 그림이 뒤늦게 뜨는 것은 기다리지 않는다. 소식을 주지 않는 앱은 넉넉히 기다린다
+            until(350) { slid >= from }
+            if (slid >= from) until(900) { SystemClock.uptimeMillis() - slid >= 120 }
         }
         return went
     }

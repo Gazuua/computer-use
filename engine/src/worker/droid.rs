@@ -211,29 +211,42 @@ fn rolls(v: &Value) -> Vec<u64> {
     out.into_iter().filter_map(|i| nodes[i]["i"].as_u64()).collect()
 }
 
-/// 목록이 그쪽으로 밀렸는지. 그대로 있는 머리줄과 아래 단추는 치지 않고, 목록 안의 것이 자리를 옮겼거나 반 넘게 새것인지 본다.
+/// 목록이 그쪽으로 밀렸는지. `rolls`는 밀어 본 목록들이다. 그대로 있는 머리줄과 아래 단추, 목록 안에서 옆으로 따로 넘어가는 줄은 치지 않는다.
 /// 제목이 다시 펴지며 거꾸로 움직이는 앱이 있어 방향도 본다.
-fn moved(was: &[Item], now: &[Item], down: bool) -> bool {
-    type Row = (String, [i32; 4], usize);
-    let photo = now.iter().any(|e| e.photo);
-    // 사진에서는 무엇이 목록에 들었는지 모른다. 옆으로 넘어가는 광고는 밀린 것이 아니다
-    let list = |v: &[Item]| -> Vec<Row> {
-        v.iter().filter(|e| e.roll.is_some() || e.photo).map(|e| if e.photo { (e.line.clone(), [0, e.at[1], 0, e.at[3]], 1) } else { (e.line.clone(), e.at, e.name.chars().count().clamp(1, 20)) }).collect()
+fn moved(was: &[Item], now: &[Item], rolls: &[u64], down: bool) -> bool {
+    if now.iter().any(|e| e.photo) { return moved_photo(was, now, down); }
+    let own = now.iter().any(|e| e.roll.is_some_and(|r| rolls.contains(&r)));
+    let list = |v: &[Item]| -> Vec<(String, [i32; 4], usize)> {
+        v.iter().filter(|e| e.roll.is_some_and(|r| !own || rolls.contains(&r))).map(|e| (e.line.clone(), e.at, e.name.chars().count().clamp(1, 20))).collect()
     };
     let (was, now) = (list(was), list(now));
-    let only = |v: &[Row], l: &str| v.iter().filter(|r| r.0 == l).count() == 1;
-    let mut steps: Vec<(i32, usize)> = vec![];
+    let count = |v: &[(String, [i32; 4], usize)], l: &str| v.iter().filter(|r| r.0 == l).count();
+    // 긴 이름일수록 믿는다. 「광고」처럼 여럿 있는 글은 다른 자리의 것을 같은 것으로 보게 된다
+    let (mut right, mut back, mut fresh, mut still) = (0, 0, 0, 0);
     for (l, at, weight) in &now {
-        // 「광고」처럼 여럿 있는 글은 다른 자리의 것을 같은 것으로 보게 된다. 긴 이름일수록 믿는다
-        if !only(&was, l) || !photo && !only(&now, l) { continue; }
+        let far = |b: &[i32; 4]| [at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0);
+        let old: Vec<i32> = was.iter().filter(|r| r.0 == *l).map(|r| far(&r.1)).collect();
+        if old.is_empty() { fresh += weight; }
+        else if old.iter().any(|d| d.abs() <= 8) { still += weight; }
         // 화면 끝에 걸린 것은 잘려 보여서 한쪽 끝만 움직인다
-        if let Some((_, b, _)) = was.iter().find(|r| r.0 == *l) { steps.push(([at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0), *weight)); }
+        else if old.len() == 1 && count(&now, l) == 1 { if (old[0] < 0) == down { right += weight; } else { back += weight; } }
     }
-    let went: Vec<(bool, usize)> = steps.iter().filter(|(d, _)| d.abs() > 8).map(|(d, w)| ((*d < 0) == down, *w)).collect();
-    if went.len() > photo as usize { return went.iter().filter(|w| w.0).map(|w| w.1).sum::<usize>() * 2 > went.iter().map(|w| w.1).sum(); }
-    // 사진에서는 카드마다 같은 글이 있어 자리까지 봐야 그대로인지 안다
-    let stay: usize = now.iter().filter(|(l, at, _)| was.iter().any(|(w, b, _)| w == l && (!photo || (at[1] - b[1]).abs() <= 8))).map(|r| r.2).sum();
-    stay * 2 < now.iter().map(|r| r.2).sum()
+    // 화면 끝에서 잘린 것은 이름도 달라져 새것으로 보인다. 자리를 옮긴 것이 너무 적으면 새것이 얼마나 되는지로 정한다
+    if (right + back) * 2 >= fresh.max(1) { right > back } else { fresh > still }
+}
+
+/// 사진에서는 무엇이 목록에 들었는지 모른다. 옆으로 넘어가는 광고는 밀린 것이 아니다.
+fn moved_photo(was: &[Item], now: &[Item], down: bool) -> bool {
+    let mut steps: Vec<i32> = vec![];
+    for e in now {
+        let mut old = was.iter().filter(|w| w.line == e.line);
+        if let (Some(b), None) = (old.next(), old.next()) { steps.push([e.at[1] - b.at[1], e.at[3] - b.at[3]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0)); }
+    }
+    let went: Vec<bool> = steps.iter().filter(|d| d.abs() > 8).map(|d| (*d < 0) == down).collect();
+    if went.len() > 1 { return went.iter().filter(|w| **w).count() * 2 > went.len(); }
+    // 카드마다 같은 글이 있어 자리까지 봐야 그대로인지 안다
+    let stay = now.iter().filter(|e| was.iter().any(|w| w.line == e.line && (e.at[1] - w.at[1]).abs() <= 8)).count();
+    stay * 2 < now.len()
 }
 
 pub(super) fn seen(els: &[(u32, Item)]) -> Vec<Seen<'_>> {
@@ -456,11 +469,26 @@ impl Worker {
         })
     }
 
-    /// 하고 난 뒤 바뀐 것. `press`는 마지막에 누르거나 Enter를 쳤는지.
-    pub(super) fn droid_changes(&mut self, ok: bool, press: bool) -> Vec<String> {
+    /// 민 다음의 화면. 글과 자리가 그대로면 멎은 것이다. 뒤늦게 뜨는 그림은 기다리지 않는다.
+    fn droid_still(&mut self) -> R<Els> {
+        let same = |a: &Els, b: &Els| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.line == b.1.line && a.1.at == b.1.at);
+        let (t, mut was) = (Instant::now(), self.droid_now()?);
+        while !self.me.mob.now.photo && t.elapsed() < LOADING {
+            halted()?;
+            sleep(80);
+            let now = self.droid_read(false)?;
+            if same(&was, &now) { return Ok(now); }
+            was = now;
+        }
+        self.droid_read(true)
+    }
+
+    /// 하고 난 뒤 바뀐 것. `last`는 마지막에 한 단계.
+    pub(super) fn droid_changes(&mut self, ok: bool, last: Option<&Step>) -> Vec<String> {
+        let press = last.is_some_and(|s| s.click.is_some() || s.key.as_deref() == Some("enter"));
         let (app, title) = (self.me.mob.now.pkg.clone(), self.me.mob.now.title.clone());
         let old: HashMap<u32, String> = self.me.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
-        let mut els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
+        let mut els = match if last.is_some_and(|s| s.scroll.is_some()) { self.droid_still() } else { self.droid_read(true) } { Ok(v) => v, Err(e) => return vec![e] };
         let t = Instant::now();
         // 눌렀더니 있던 것만 사라졌으면 새 내용이 아직 오는 중이다
         while ok && press && !self.me.mob.now.photo && els.len() * 2 < old.len() && els.iter().all(|(n, _)| old.contains_key(n)) && t.elapsed() < LOADING {
@@ -743,7 +771,7 @@ impl Worker {
                     r => r?,
                 };
                 self.droid_read(false)?;
-                if moved(&was, &self.me.mob.now.items, down) { self.mob.rolled = Some((ids.clone(), down, ids.get(at).copied())); break; }
+                if moved(&was, &self.me.mob.now.items, &ids, down) { self.mob.rolled = Some((ids.clone(), down, ids.get(at).copied())); break; }
                 if by { self.mob.rolled = None; return Ok(went); }
                 lied |= v.as_u64() != Some(0);
                 at += 1;
@@ -996,7 +1024,7 @@ mod tests {
         assert_eq!(next(&a, &visit, &game, &done, 2316), None);
         assert_eq!(next(&b, &visit, &game, &done, 2316).as_deref(), Some("300원"));
         let of = |v: &[(u32, Item)]| v.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>();
-        assert!(moved(&of(&a), &of(&b), true) && !moved(&of(&b), &of(&b), true) && !moved(&of(&a), &of(&a), false));
+        assert!(moved(&of(&a), &of(&b), &[1], true) && !moved(&of(&b), &of(&b), &[1], true) && !moved(&of(&a), &of(&a), &[1], false));
     }
 
     #[test]
@@ -1007,19 +1035,24 @@ mod tests {
             [el(clock, 0, None)].into_iter().chain(list).collect()
         };
         let was = page(&["가", "나", "다"], 100, "12:40");
-        assert!(!moved(&was, &page(&["가", "나", "다"], 100, "12:41"), true));
-        assert!(!moved(&was, &page(&["가", "나 (새 글)", "다"], 100, "12:40"), true));
-        assert!(moved(&was, &page(&["나", "다", "라"], 100, "12:40"), true));
-        assert!(!moved(&was, &page(&["나", "다", "라"], 100, "12:40"), false));
-        assert!(!moved(&was, &page(&["가", "나"], 160, "12:40"), true) && moved(&was, &page(&["가", "나"], 160, "12:40"), false));
-        assert!(moved(&was, &page(&["라", "마", "바"], 100, "12:40"), true));
-        assert!(!moved(&[], &[], true));
+        assert!(!moved(&was, &page(&["가", "나", "다"], 100, "12:41"), &[1], true));
+        assert!(!moved(&was, &page(&["가", "나 (새 글)", "다"], 100, "12:40"), &[1], true));
+        assert!(moved(&was, &page(&["나", "다", "라"], 100, "12:40"), &[1], true));
+        assert!(!moved(&was, &page(&["나", "다", "라"], 100, "12:40"), &[1], false));
+        assert!(!moved(&was, &page(&["가", "나"], 160, "12:40"), &[1], true) && moved(&was, &page(&["가", "나"], 160, "12:40"), &[1], false));
+        assert!(moved(&was, &page(&["라", "마", "바"], 100, "12:40"), &[1], true));
+        assert!(!moved(&[], &[], &[1], true));
         // 상품마다 붙는 짧은 글이 자리를 바꿔 보여도 상품이 움직인 쪽을 믿는다
         let shop = |v: &[(&str, i32)]| -> Vec<Item> { v.iter().map(|(n, y)| Item { name: (*n).into(), ..el(n, *y, Some(1)) }).collect() };
         let a = shop(&[("순한 비누 100g 4개, 5,900원", 900), ("광고", 1000), ("새 상품", 1100), ("올리브 비누 90g 8개, 9,900원", 2011)]);
         let b = shop(&[("올리브 비누 90g 8개, 9,900원", 713), ("광고", 1200), ("새 상품", 1300), ("쌀 비누 120g 3개, 7,900원", 1677)]);
         let c = shop(&[("올리브 비누 90g 8개, 9,900원", 713), ("광고", 1200), ("광고", 1800), ("쌀 비누 120g 3개, 7,900원", 1677)]);
-        assert!(moved(&a, &b, true) && moved(&a, &c, true) && !moved(&a, &b, false) && !moved(&a, &a, true));
+        assert!(moved(&a, &b, &[1], true) && moved(&a, &c, &[1], true) && !moved(&a, &b, &[1], false) && !moved(&a, &a, &[1], true));
+        // 상품은 잘려서 이름이 다 달라졌고, 목록 안의 거르는 줄만 그대로다
+        let chips = |v: Vec<Item>| -> Vec<Item> { v.into_iter().chain(["가격대", "4점 이상", "개당 매수", "총 수량", "엠보싱 유무", "브랜드"].iter().enumerate().map(|(i, n)| Item { name: (*n).into(), at: [i as i32 * 100, 300, i as i32 * 100 + 90, 360], ..el(n, 300, Some(2)) })).collect() };
+        let d = chips(shop(&[("테리 수건 5장, 12,900원", 1091), ("광고", 1900)]));
+        let e = chips(shop(&[("12,900원, 무료배송", 369), ("모모 수건 3장, 9,900원", 1360), ("광고", 2100)]));
+        assert!(moved(&d, &e, &[1], true) && !moved(&d, &d, &[1], true));
     }
 
     #[test]
