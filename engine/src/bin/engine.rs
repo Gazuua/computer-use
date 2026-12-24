@@ -85,7 +85,7 @@ fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, dro
         Ok(Request::Status) => {
             let phone = match Phone::load(phone) { None => "폰 등록 안 됨", Some(_) if desk.phone_near() => "폰 연결됨", Some(_) => "폰 끊김" };
             let chrome = if link.up() { "크롬 연결됨" } else { "크롬 연결 안 됨" };
- let droid = match (droid.known(), droid.up()) { (false, _) => String::new(), (_, up) => format!(", 폰 조작 {}", if up { "연결됨" } else { "끊김" }) };
+ let droid = match (droid.known(), droid.up()) { (false, _) => String::new(), (_, false) => ", 폰 조작 끊김".into(), _ => format!(", 폰 조작 연결됨 {}", droid.about()["version"].as_str().unwrap_or_default()).trim_end().to_string() };
             say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else { "" }))
         }
         Ok(Request::Wait { code, secs }) => (desk.wait(&code, Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })), vec![]),

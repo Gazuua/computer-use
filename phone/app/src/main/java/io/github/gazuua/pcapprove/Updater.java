@@ -1,6 +1,8 @@
 package io.github.gazuua.pcapprove;
 
+import android.app.Activity;
 import android.app.PendingIntent;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
@@ -17,7 +19,7 @@ import java.net.URL;
 /**
  * 새 버전을 앱이 직접 받아 안드로이드 설치기에 넘긴다 (브라우저를 거치지 않는다) · 「폰 조작」 앱도 여기서 깐다
  * - 받은 것은 설치기의 임시 자리에만 둔다. 같은 열쇠로 서명한 것만 덮어 깔린다 (안드로이드가 확인한다)
- * - 앱에서 「받기」를 누르면 확인 창 없이 깐다 (안드로이드가 안 된다고 하면 확인 창이 뜬다). Claude는 이 앱을 누를 수 없으니 누른 것은 사용자다
+ * - 앱에서 「받기」를 누르면 확인 창 없이 깐다 (안드로이드가 안 된다고 하면 확인 창이 뜬다). 폰 조작 앱은 그 앱이 스스로 깐다. Claude는 이 앱을 누를 수 없으니 누른 것은 사용자다
  * - 확인 창은 앱이 앞에 있을 때만 뜬다. 뒤에 있으면 알림을 누르거나 앱으로 돌아왔을 때 띄운다 (MainActivity.redraw)
  * - PC에서도 받게 할 수 있다 (pc app). 그때는 확인 창을 꼭 띄운다. PC가 이 앱을 말없이 바꾸지 못하게 (사용자 결정 2026-12-24)
  */
@@ -44,6 +46,16 @@ final class Updater {
         String kind = "ctl".equals(g.optString("what")) ? "ctl" : "app";
         if (Board.get().optLong(kind) > code(c, kind)) start(c, kind, true);
         else Notices.update(c, "이미 새 버전", null);
+    }
+
+    /** 「폰 조작」 앱이 스스로 업데이트하게 연다. 남의 앱을 대신 깔면 확인 창이 뜬다. 앱이 없거나 1.7 이하면 false */
+    static boolean bySelf(Activity a) {
+        try {
+            a.startActivity(new Intent().setClassName(CTL, CTL + ".UpdateActivity"));
+            return true;
+        } catch (ActivityNotFoundException | SecurityException e) {
+            return false;
+        }
     }
 
     /** 깔려 있는 버전 번호. 없으면 0 */

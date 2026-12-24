@@ -531,8 +531,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void update(String what) {
-            Updater.start(MainActivity.this, what.equals("ctl") ? "ctl" : "app");
-            changed();
+            runOnUiThread(() -> {
+                if (!what.equals("ctl") || !Updater.bySelf(MainActivity.this)) Updater.start(MainActivity.this, what.equals("ctl") ? "ctl" : "app");
+                changed();
+            });
         }
 
         @JavascriptInterface
