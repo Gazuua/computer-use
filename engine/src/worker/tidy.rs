@@ -4,8 +4,10 @@ use super::*;
 
 /// 최근 앱 화면을 넘겨 보는 수
 const TURNS: u32 = 24;
-/// 닫지 않는 앱
-const OURS: [&str; 2] = ["PC 승인", "폰 조작"];
+/// 우리 앱. 열지도 누르지도 닫지도 않는다
+const OURS: [&str; 4] = ["PC 승인", "폰 조작", "io.github.gazuua.pcapprove", "io.github.gazuua.pcphone"];
+
+pub(super) fn ours(name: &str) -> bool { OURS.iter().any(|o| same(o, name)) }
 
 /// 시작할 때 떠 있던 앱들. `held`면 여러 `do`에 걸쳐 쓴다.
 pub(super) struct Before { names: Vec<String>, held: bool }
@@ -63,7 +65,7 @@ impl Worker {
         let (wide, tall) = self.droid_size();
         for _ in 0..TURNS {
             halted()?;
-            let hit = now.iter().find(|c| which(&c.name) && !OURS.contains(&c.name.as_str()) && !stuck.contains(&c.name)).cloned();
+            let hit = now.iter().find(|c| which(&c.name) && !ours(&c.name) && !stuck.contains(&c.name)).cloned();
             let count = |v: &[Item], n: &str| v.iter().filter(|c| c.name == n).count();
             let next = match &hit {
                 Some(c) => {

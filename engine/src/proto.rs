@@ -16,7 +16,9 @@ pub enum Request {
     /// 그 번호의 일이 끝날 때까지 기다린다.
     Wait { code: String, secs: u64 },
     /// 폰에 보낼 상태. `since`와 달라질 때까지 기다린다.
-    Board { since: u64, wait: u64 },
+    Board { since: u64, wait: u64, #[serde(default)] app: u64 },
+    /// 폰의 승인 앱에게 새 버전을 받게 한다. `what`은 `app`(승인 앱)이나 `ctl`(폰 조작 앱). 깔지는 폰의 설치 창에서 정한다.
+    Fetch { what: String },
     /// 사용자가 폰에서 직접 할 일을 만든다. `mine`이면 폰이 스스로 여는 것.
     Hand { target: Option<String>, what: String, #[serde(default)] mine: bool },
     /// 폰이 원격 화면을 연다. `key`는 폰이 이번에 만든 공개 열쇠, `sig`는 그 열쇠까지 넣은 지문 서명, `w`·`h`는 폰 화면의 크기.

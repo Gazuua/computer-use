@@ -12,6 +12,6 @@ public class UpdateReceiver extends BroadcastReceiver {
     @SuppressWarnings("deprecation")
     public void onReceive(Context c, Intent i) {
         Intent ask = Build.VERSION.SDK_INT >= 33 ? i.getParcelableExtra(Intent.EXTRA_INTENT, Intent.class) : (Intent) i.getParcelableExtra(Intent.EXTRA_INTENT);
-        Updater.result(i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1), i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE), ask);
+        Updater.result(c, i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1), i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE), ask);
     }
 }

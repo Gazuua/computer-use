@@ -89,7 +89,9 @@ fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, dro
             say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else { "" }))
         }
         Ok(Request::Wait { code, secs }) => (desk.wait(&code, Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })), vec![]),
-        Ok(Request::Board { since, wait }) => {
+        Ok(Request::Fetch { what }) => match desk.fetch(&what) { Ok(t) => say(true, t), Err(e) => say(false, e) },
+        Ok(Request::Board { since, wait, app }) => {
+            desk.set_app(app);
             let mut b = desk.board(since, Duration::from_secs(wait.min(30)));
             b["phone"] = Phone::load(phone).map(|p| p.digits()).unwrap_or_default().into();
             say(true, b.to_string())

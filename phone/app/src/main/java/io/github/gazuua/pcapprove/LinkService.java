@@ -218,7 +218,7 @@ public class LinkService extends Service implements Runnable {
 
     /** 요청 한 번 → 받았으면 true (다음 요청을 바로) · 못 닿았으면 false */
     private boolean once() throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(Net.SERVER + "/api/poll?since=" + rev + "&wait=" + WAIT_SEC + (down ? "&down=1" : "")).openConnection();
+        HttpURLConnection c = (HttpURLConnection) new URL(Net.SERVER + "/api/poll?since=" + rev + "&wait=" + WAIT_SEC + (down ? "&down=1" : "") + "&app=" + BuildConfig.VERSION_CODE).openConnection();
         cur = c;
         reqAt = SystemClock.elapsedRealtime();
         alarm(ACT_WATCH, (WAIT_SEC + 45) * 1000L);
@@ -243,6 +243,7 @@ public class LinkService extends Service implements Runnable {
                     Signer.prepare(this); // 알림에 「승인」을 붙일지 이 폰의 번호로 정한다
                     Board.set(j);
                     Notices.sync(this);
+                    Updater.asked(this);
                     enroll();
                 }
                 setState(down ? "eng" : "ok");

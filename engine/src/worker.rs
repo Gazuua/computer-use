@@ -291,7 +291,7 @@ impl Worker {
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),
-            Request::Recent | Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } | Request::DroidOpen { .. } | Request::DroidNext { .. } => Ok(String::new()),
+            Request::Recent | Request::Stop | Request::Status | Request::Wait { .. } | Request::Board { .. } | Request::Fetch { .. } | Request::Bridge | Request::Reload | Request::Frame { .. } | Request::Input { .. } | Request::DroidOpen { .. } | Request::DroidNext { .. } => Ok(String::new()),
         };
         let (ok, text) = match r { Ok(t) => (true, t), Err(e) => (false, e) };
         (Response { ok, text, bytes: png.len() }, png)

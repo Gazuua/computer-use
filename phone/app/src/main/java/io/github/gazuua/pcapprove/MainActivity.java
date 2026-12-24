@@ -48,7 +48,8 @@ public class MainActivity extends Activity {
 
     private FrameLayout root;
     private WebView web;
-    private boolean front, asking, ready;
+    private volatile boolean front;
+    private boolean asking, ready;
     private String want = ""; // 알림의 「승인」으로 열렸다: 그 번호가 오면 바로 지문 창
     private String wantHand = ""; // 「직접 할 일」 알림으로 열렸다: 화면이 준비되면 그 일을 연다
 
@@ -56,6 +57,12 @@ public class MainActivity extends Activity {
     static void changed() {
         final MainActivity a = now.get();
         if (a != null) a.runOnUiThread(a::redraw);
+    }
+
+    /** 이 앱이 앞에 있는지 */
+    static boolean shown() {
+        final MainActivity a = now.get();
+        return a != null && a.front;
     }
 
     /** 화면에 짧은 글 (어느 스레드에서든) */
@@ -165,7 +172,7 @@ public class MainActivity extends Activity {
     private void redraw() {
         if (isDestroyed()) return;
         js("window.pcChanged&&pcChanged()");
-        Intent install = front ? Updater.confirm() : null;
+        Intent install = front ? Updater.confirm(this) : null;
         if (install != null) go(install);
         if (front && !want.isEmpty() && Board.open(want) != null) {
             String code = want;

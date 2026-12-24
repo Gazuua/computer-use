@@ -23,3 +23,9 @@ pub const PIPE: &str = r"\\.\pipe\pc-engine";
 pub fn relay_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("pc-relay")
 }
+
+/// 폰이 받을 수 있는 앱의 버전 번호와 이름 (tools/apk.mjs가 적는다). `app`은 승인, `ctl`은 폰 조작.
+pub fn phone_app(name: &str) -> Option<(u64, String)> {
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(relay_dir().join(format!("app/{name}.json"))).ok()?).ok()?;
+    Some((v["code"].as_u64()?, v["version"].as_str().unwrap_or("").into()))
+}

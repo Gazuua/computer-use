@@ -19,7 +19,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
-/** 알림: 승인할 것(「승인」 · 「거절」) · 정해진 시각에 한 일의 결과 · 늘 떠 있는 연결 알림 */
+/** 알림: 승인할 것(「승인」 · 「거절」) · 정해진 시각에 한 일의 결과 · 새 버전 · 늘 떠 있는 연결 알림 */
 final class Notices {
     private Notices() {}
 
@@ -27,6 +27,7 @@ final class Notices {
     private static final int ASK_ID = 2; // 꼬리표(tag) = 승인 번호
     private static final int HAND_ID = 3; // 직접 할 일 (꼬리표는 같다)
     private static final int NEWS_ID = 4; // 꼬리표는 일의 이름. 같은 일은 새것으로 바뀐다
+    private static final int GET_ID = 5; // 새 버전
     private static final long FRESH_MS = 12 * 3600_000L; // 오래 끊겼다 붙으면 지난 소식은 기록에서만 본다
     private static final int FEW = 4; // 지문 창 하나에 다 보이는 줄 수
     private static final String CH_ASK = "ask", CH_NEWS = "news", CH_LINK = "link";
@@ -107,6 +108,16 @@ final class Notices {
                     .setStyle(new Notification.BigTextStyle().bigText(text)).setWhen(at).setShowWhen(true).setAutoCancel(true).setContentIntent(open(c, null)).build());
         }
         if (last != told) Prefs.setTold(c, last);
+    }
+
+    /** 새 버전: 누르면 안드로이드의 설치 창이 바로 뜬다. 띄울 창이 없으면 글만 알린다 */
+    static void update(Context c, String text, Intent install) {
+        PendingIntent go = install == null ? open(c, null) : PendingIntent.getActivity(c, GET_ID, new Intent(install).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        nm(c).notify(GET_ID, base(c, CH_NEWS).setContentTitle("새 버전").setContentText(text).setAutoCancel(true).setContentIntent(go).build());
+    }
+
+    static void noUpdate(Context c) {
+        nm(c).cancel(GET_ID);
     }
 
     /** 지금 승인할 것에 알림을 맞춘다: 새것은 띄우고 · 끝난 것은 지운다 */

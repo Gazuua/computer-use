@@ -19,8 +19,9 @@ pub struct Card { pub lane: Lane, pub code: String, pub what: String, pub place:
 struct Done { card: Card, end: String, ok: bool, at: u64, reply: Response, news: bool }
 
 /// `hand`는 사용자가 폰에서 직접 할 일, `live`는 지금 하고 있는 것의 번호
+/// `app`은 폰에 깔린 승인 앱의 버전 번호(모르면 0), `get`은 폰이 받을 앱과 시킨 때
 /// `open`은 먼저 온 것부터, 올린 때의 `rev`와 함께. `busy`는 승인받아 하는 중인 것들
-struct Board { rev: u64, open: Vec<(u64, Card)>, hand: Option<Card>, live: String, busy: Vec<String>, done: VecDeque<Done>, seen: Option<Instant> }
+struct Board { rev: u64, open: Vec<(u64, Card)>, hand: Option<Card>, live: String, busy: Vec<String>, done: VecDeque<Done>, seen: Option<Instant>, app: u64, get: Option<(String, u64)> }
 
 pub struct Desk { m: Mutex<Board>, cv: Condvar }
 
@@ -29,7 +30,7 @@ impl Default for Desk { fn default() -> Self { Desk::new() } }
 impl Desk {
     pub fn new() -> Desk {
         // 시각에서 시작하면 엔진을 다시 켜도 폰이 기억하는 번호보다 크다
-        Desk { m: Mutex::new(Board { rev: now_ms(), open: vec![], hand: None, live: String::new(), busy: vec![], done: VecDeque::new(), seen: None }), cv: Condvar::new() }
+        Desk { m: Mutex::new(Board { rev: now_ms(), open: vec![], hand: None, live: String::new(), busy: vec![], done: VecDeque::new(), seen: None, app: 0, get: None }), cv: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Board> {
@@ -83,6 +84,23 @@ impl Desk {
         if let Some(d) = b.done.front_mut() { d.news = true; }
         drop(b);
         self.cv.notify_all();
+    }
+
+    pub fn set_app(&self, code: u64) { self.lock().app = code; }
+
+    /// 폰에게 새 버전을 받게 한다.
+    pub fn fetch(&self, what: &str) -> Result<String, String> {
+        if !matches!(what, "app" | "ctl") { return Err(format!("app이나 ctl이어야 함: {what}")); }
+        let (code, name) = crate::phone_app(what).ok_or("올려 둔 앱이 없음. tools/apk.mjs로 먼저 만드세요")?;
+        if !self.phone_near() { return Err("폰이 연결돼 있지 않음".into()); }
+        let mut b = self.lock();
+        if b.app == 0 { return Err("폰의 승인 앱이 이것을 모르는 버전임. 앱 설정의 「버전 → 받기」로 한 번 받아야 함".into()); }
+        if what == "app" && b.app >= code { return Ok(format!("이미 새 버전 ({name})")); }
+        b.get = Some((what.into(), now_ms()));
+        b.rev += 1;
+        drop(b);
+        self.cv.notify_all();
+        Ok(format!("폰에 {name}을 받게 함. 폰의 「새 버전」 알림을 누르면 설치 창이 뜸"))
     }
 
     /// 그곳에 승인을 기다리는 것이 있는지.
@@ -165,6 +183,7 @@ impl Desk {
             "opens": opens,
             "hand": b.hand.as_ref().map(card),
             "live": b.live,
+            "get": b.get.as_ref().map(|(what, at)| serde_json::json!({ "what": what, "at": at })),
             "recent": b.done.iter().map(|d| serde_json::json!({
                 "code": d.card.code, "what": d.card.what, "place": d.card.place, "end": d.end, "ok": d.ok, "at": d.at, "news": d.news,
             })).collect::<Vec<_>>(),

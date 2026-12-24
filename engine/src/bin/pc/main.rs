@@ -18,6 +18,7 @@ pc shot <창> [파일.png]
 pc save                      최근에 해낸 단계를 다시 쓸 수 있는 모양으로 보여 줌
 pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\", \"args\", \"steps\"} JSON). 파일이 없으면 지금 내용을 보여 줌.
                              그 앱을 look하면 함께 나옴. 60일 안 쓰면 이름만 나옴. steps를 비워 저장하면 치움
+pc app [ctl]                 폰에 승인 앱(ctl이면 폰 조작 앱)의 새 버전을 받게 함. 설치는 폰의 설치 창에서
 pc when                      정해진 시각에 스스로 할 일과 마지막 결과
 pc when <이름> [1일] 08:00 <저장한 명령>…    매일(날짜를 적으면 매월) 그 시각에 차례로. 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작
 pc when <이름> [1일] 08:00 --say \"글\"       돌리지 않고 폰에 알리기만. pc when <이름> off로 치움
@@ -64,7 +65,7 @@ fn connect() -> Result<std::fs::File, String> {
 }
 
 /// 추가 기능이 가릴 수 없는 이름
-const OWN: [&str; 14] = ["when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
+const OWN: [&str; 15] = ["app", "when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
 
 /// 저장한 명령을 그대로 다시 한다. 잘되면 짧게, 멈추면 어디서 왜 멈췄는지까지 돌려준다.
 fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
@@ -194,6 +195,7 @@ fn main() {
         Some("reload") => Request::Reload,
         Some("stop") => Request::Stop,
         Some("status") => Request::Status,
+        Some("app") => Request::Fetch { what: get(1).unwrap_or_else(|| "app".into()) },
         x => {
             if let Some(x) = x.filter(|x| !x.contains("help") && *x != "-h") { fail(format!("모르는 명령: {x}. pc 만 치면 사용법")) }
             println!("{HELP}");

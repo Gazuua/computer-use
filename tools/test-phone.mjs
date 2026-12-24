@@ -136,6 +136,17 @@ try {
   check('다른 조작을 하면 요청이 사라짐', b5.open === null && b5.recent[0].end === '취소');
   check('기록', b5.recent.map((x) => x.end).join() === '취소,다시 확인,거절,승인,취소', b5.recent.map((x) => x.end).join());
 
+  // PC에서 새 버전 받게 하기
+  const near = async (app) => (await ask('GET', `/api/poll?since=0&wait=0&app=${app}`)).j;
+  let g = pc('app');
+  check('새 버전 받기를 모르는 앱이면 까닭을 알림', g.code !== 0 && g.out.includes('모르는 버전') && (await near(6)).get === null, g.out);
+  g = pc('app');
+  const got = await near(6);
+  check('승인 앱에 새 버전을 받게 함', g.code === 0 && g.out.includes('1.7') && got.get.what === 'app' && got.app === 7 && Math.abs(Date.now() - got.get.at) < 5000, [g.out, got.get]);
+  await near(7); g = pc('app');
+  check('이미 새 버전이면 시키지 않음', g.code === 0 && g.out.includes('이미 새 버전') && (await near(7)).get.at === got.get.at, g.out);
+  check('다른 이름은 받지 않음', pc('app', 'x').code !== 0 && pc('app', 'ctl').out.includes('올려 둔 앱이 없음'));
+
   const t = doit({ click: trade });
   check('매매 주문은 승인 요청도 안 만듦', t.out.includes('직접') && (await board()).open === null);
   const c6 = doit({ click: del }).out.match(/\[(\w{4})\]/)[1];

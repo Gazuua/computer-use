@@ -6,6 +6,8 @@ import android.content.Intent;
 import android.content.pm.PackageInstaller;
 import android.os.Build;
 
+import org.json.JSONObject;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -16,7 +18,8 @@ import java.net.URL;
  * 새 버전을 앱이 직접 받아 안드로이드 설치기에 넘긴다 (브라우저를 거치지 않는다) · 「폰 조작」 앱도 여기서 깐다
  * - 받은 것은 설치기의 임시 자리에만 둔다. 같은 열쇠로 서명한 것만 덮어 깔린다 (안드로이드가 확인한다)
  * - 확인 창은 늘 띄운다. 묻지 않고 깔면 앱이 말없이 꺼진다
- * - 확인 창은 앱이 앞에 있을 때만 뜬다. 뒤에 있었으면 돌아왔을 때 띄운다 (MainActivity.redraw)
+ * - 확인 창은 앱이 앞에 있을 때만 뜬다. 뒤에 있으면 알림을 누르거나 앱으로 돌아왔을 때 띄운다 (MainActivity.redraw)
+ * - PC에서도 받게 할 수 있다 (pc app). 까는 것은 폰의 확인 창에서만 정한다
  */
 final class Updater {
     private Updater() {}
@@ -29,10 +32,38 @@ final class Updater {
     static volatile String what = ""; // 받고 있는 것: app · ctl
     private static int session = -1; // 지금 설치. 버린 설치의 늦은 결과를 거른다
     private static Intent confirm;
+    private static boolean asked; // PC가 시킨 것. 안 됐을 때도 알림으로 알린다
+    private static final long ASK_MS = 10 * 60_000L; // 오래 끊겼다 붙으면 지난 것은 하지 않는다
+
+    /** PC가 「새 버전 받기」를 시켰으면 한 번 받는다 */
+    static void asked(Context c) {
+        JSONObject g = Board.get().optJSONObject("get");
+        long at = g == null ? 0 : g.optLong("at");
+        if (at <= Prefs.got(c) || at < System.currentTimeMillis() - ASK_MS) return;
+        Prefs.setGot(c, at);
+        String kind = "ctl".equals(g.optString("what")) ? "ctl" : "app";
+        if (Board.get().optLong(kind) > code(c, kind)) start(c, kind, true);
+        else Notices.update(c, "이미 새 버전", null);
+    }
+
+    /** 깔려 있는 버전 번호. 없으면 0 */
+    private static long code(Context c, String kind) {
+        if (!kind.equals("ctl")) return BuildConfig.VERSION_CODE;
+        try {
+            return c.getPackageManager().getPackageInfo(CTL, 0).getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
 
     static void start(Context c, String kind) {
+        start(c, kind, false);
+    }
+
+    private static void start(Context c, String kind, boolean byPc) {
         synchronized (Updater.class) {
             if (pct >= 0) return;
+            asked = byPc;
             what = kind;
             pct = 0;
             session = -1;
@@ -42,27 +73,42 @@ final class Updater {
         new Thread(() -> {
             String why = run(app, kind);
             pct = -1;
-            if (why != null) MainActivity.say(why);
+            if (why != null) tell(app, why);
             MainActivity.changed();
         }).start();
     }
 
     /** 띄울 확인 창 (한 번만 준다) */
-    static synchronized Intent confirm() {
+    static synchronized Intent confirm(Context c) {
         Intent i = confirm;
+        if (i != null) Notices.noUpdate(c);
         confirm = null;
         return i;
     }
 
+    /** 앱이 앞에 있으면 화면에, 아니고 PC가 시킨 것이면 알림으로 */
+    private static void tell(Context c, String text) {
+        if (asked && !MainActivity.shown()) Notices.update(c, text, null);
+        else MainActivity.say(text);
+    }
+
     /** 설치기의 답 */
-    static void result(int id, int status, Intent ask) {
+    static void result(Context c, int id, int status, Intent ask) {
         synchronized (Updater.class) {
             if (id != session) return;
             if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) confirm = ask;
-            else session = -1;
+            else {
+                session = -1;
+                confirm = null; // 알림에서 이미 답한 창을 앱을 열 때 또 띄우지 않게
+            }
         }
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && ask != null) MainActivity.changed();
-        else MainActivity.say(status == PackageInstaller.STATUS_SUCCESS ? "설치됨" : why(status)); // 이 앱을 깔았으면 새 버전으로 바뀌며 꺼진다
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION && ask != null) {
+            if (MainActivity.shown()) MainActivity.changed();
+            else Notices.update(c, (what.equals("ctl") ? "폰 조작 앱" : "승인 앱") + " · 눌러서 설치", ask);
+            return;
+        }
+        Notices.noUpdate(c);
+        tell(c, status == PackageInstaller.STATUS_SUCCESS ? "설치됨" : why(status)); // 이 앱을 깔았으면 새 버전으로 바뀌며 꺼진다
     }
 
     private static String why(int status) {

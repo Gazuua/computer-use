@@ -85,22 +85,19 @@ fn word<'a>(url: &'a str, key: &str) -> &'a str {
 
 fn query(url: &str, key: &str) -> u64 { word(url, key).parse().unwrap_or(0) }
 
-/// 받을 수 있는 앱의 버전 번호 (tools/apk.mjs가 적는다). `app`은 승인, `ctl`은 폰 조작.
-fn app_code(name: &str) -> u64 {
-    std::fs::read(pc_engine::relay_dir().join(format!("app/{name}.json"))).ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["code"].as_u64()).unwrap_or(0)
-}
+fn app_code(name: &str) -> u64 { pc_engine::phone_app(name).map_or(0, |a| a.0) }
 
 /// 폰이 길게 걸어 두는 요청. 새 요청이 오면 앞의 것은 끝낸다.
 fn poll(r: Request, turn: &AtomicU64) {
     let (since, wait) = (query(r.url(), "since"), query(r.url(), "wait").min(MAX_WAIT));
+    let app = query(r.url(), "app");
     let me = turn.fetch_add(1, Ordering::SeqCst) + 1;
     let end = Instant::now() + Duration::from_secs(wait);
     // 앱이 엔진이 꺼진 줄 이미 알면, 켜질 때까지 붙잡아 둔다
     let known_down = query(r.url(), "down") == 1;
     loop {
         let left = end.saturating_duration_since(Instant::now()).as_secs();
-        let b = match engine(&Ask::Board { since, wait: left.min(10) }) {
+        let b = match engine(&Ask::Board { since, wait: left.min(10), app }) {
             Ok(a) if a.ok => { let mut b: Value = serde_json::from_str(&a.text).unwrap_or_default(); b["app"] = app_code("app").into(); b["ctl"] = app_code("ctl").into(); b }
             _ if known_down && left > 0 && turn.load(Ordering::SeqCst) == me => { std::thread::sleep(Duration::from_secs(1)); continue; }
             _ => return send(r, 200, json!({ "rev": 0, "down": true })),

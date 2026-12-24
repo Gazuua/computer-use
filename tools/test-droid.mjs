@@ -273,6 +273,8 @@ try {
   const log = fs.readdirSync(path.join(tmp, 'log')).map((f) => fs.readFileSync(path.join(tmp, 'log', f), 'utf8')).join('');
   check('기록에 남음', log.includes('폰 · com.shop.test') && !log.includes('9999888877776666'));
 
+  check('승인 앱은 열지 않고 새 버전 받는 길을 알림', await (async () => { const r = await pc('do', JSON.stringify([{ open: 'PC 승인', in: 'phone' }])); return r.code !== 0 && r.out.includes('pc app'); })());
+
   // MCP
   const m = spawn(path.join(bin, 'pc.exe'), ['mcp'], { env, windowsHide: true }); let mo = '';
   m.stdout.on('data', (d) => (mo += d));

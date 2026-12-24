@@ -790,6 +790,7 @@ impl Worker {
             return Ok(key.into());
         }
         if let Some(what) = &s.open {
+            if super::tidy::ours(what) { return Err("승인 앱과 「폰 조작」 앱은 열지도 누르지도 않음 (Claude가 스스로 승인하지 못하게). 새 버전은 pc app으로 받게 함".into()); }
             let v = self.droid("open", json!({ "what": what }))?;
             (self.me.mob.now, self.me.mob.seen) = (Screen::default(), vec![]);
             return Ok(format!("phone \"{}\" {}", v["app"].as_str().unwrap_or(""), v["pkg"].as_str().unwrap_or("")));
