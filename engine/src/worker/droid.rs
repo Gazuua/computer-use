@@ -70,6 +70,8 @@ pub(super) struct Mob {
     read: Option<(Instant, String, Els)>,
     /// 요소를 알려 준 적이 있는 앱. 비어 보이면 막 뜨는 중이다
     speaks: Option<HashSet<String>>,
+    /// 기다려도 멎지 않은 앱과 잇달아 그런 횟수. 게임은 화면이 늘 움직인다
+    restless: (String, u32),
     /// 마지막으로 정말 움직인 목록과 그 방향. None이면 손가락으로 밀어서 움직였다
     rolled: Option<(Vec<u64>, bool, Option<u64>)>,
 }
@@ -110,6 +112,25 @@ pub(super) struct Mine {
 enum On { El(Box<Item>), At(i32, i32), Screen }
 
 /// 비밀번호를 누르는 숫자판인지: 숫자 열 개가 다 있고, 비밀번호를 묻는 글이 함께 있다.
+/// 이보다 많으면 이름 없는 그림은 보여 주지 않는다. 게임 화면에서는 배경의 무늬가 수십 개씩 잡힌다
+const NAMELESS: usize = 20;
+
+/// 줄여서 보여 줄 이름 없는 그림의 수. 0이면 줄이지 않는다.
+fn clutter(els: &[(u32, Item)]) -> usize {
+    let n = els.iter().filter(|(_, e)| is_clutter(e)).count();
+    if n > NAMELESS { n } else { 0 }
+}
+
+fn is_clutter(e: &Item) -> bool { e.photo && e.kind == "image" && e.name.is_empty() }
+
+fn clutter_line(n: usize) -> String { format!("(이름 없는 그림 {n}개는 줄임. shot으로 보고 좌표로 누르세요)") }
+
+/// 읽을 것이 없는 화면인지. 게임은 화면을 통째로 덮는 이름표 하나(「Game view」)만 알려 준다.
+fn is_bare(items: &[Item], wide: i32, tall: i32) -> bool {
+    let cover = |e: &Item| matches!(e.kind, "text" | "image") && e.name.chars().count() <= 30 && (e.at[2] - e.at[0]) as i64 * (e.at[3] - e.at[1]) as i64 * 10 >= wide as i64 * tall as i64 * 8;
+    items.iter().all(|e| e.name.is_empty() && e.value.is_empty() && e.kind != "edit" || wide > 0 && cover(e))
+}
+
 fn is_pin_pad(items: &[(u32, Item)]) -> bool {
     let digits: HashSet<&str> = items.iter().map(|(_, e)| e.name.as_str()).filter(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()).collect();
     digits.len() == 10 && items.iter().any(|(_, e)| is_secret(&e.name) || e.name.contains("암호"))
@@ -364,8 +385,10 @@ impl Worker {
     // ---- 보기 ----
 
     fn droid_read(&mut self, settle: bool) -> R<Vec<(u32, Item)>> {
-        let bare = |items: &[Item]| items.iter().all(|e| e.name.is_empty() && e.value.is_empty() && e.kind != "edit");
         let mut v = self.droid("tree", json!({ "settle": settle }))?;
+        let size = |k: &str| v[k].as_i64().unwrap_or(0) as i32;
+        let (wide, tall) = (size("w"), size("h"));
+        let bare = |items: &[Item]| is_bare(items, wide, tall);
         let mut items = elements(&v);
         let t = Instant::now();
         // 앱을 막 열면 잠깐 비어 있다. 그때 사진에서 읽으면 느리고 뜨는 화면을 읽게 된다
@@ -403,13 +426,15 @@ impl Worker {
     fn droid_picture(&mut self, pkg: &str, settle: bool) -> R<Vec<Item>> {
         let mut now = self.droid_snap()?;
         let (t, mut rest) = (Instant::now(), eye::Rest::default());
-        while settle && t.elapsed() < Duration::from_secs(4) {
+        let limit = if self.mob.restless.0 == pkg && self.mob.restless.1 >= 2 { Duration::from_millis(900) } else { Duration::from_secs(4) };
+        let mut still = !settle;
+        while !still && t.elapsed() < limit {
             sleep(350);
             let next = self.droid_snap()?;
-            let still = rest.see(&now.0, &next.0);
+            still = rest.see(&now.0, &next.0);
             now = next;
-            if still { break; }
         }
+        if settle { self.mob.restless = if still { Default::default() } else if self.mob.restless.0 == pkg { (pkg.into(), self.mob.restless.1 + 1) } else { (pkg.into(), 1) }; }
         let items = pictured(&now.0, now.1, &Names::of(pkg))?;
         self.mob.pic = Some(now);
         Ok(items)
@@ -454,7 +479,8 @@ impl Worker {
 
     fn droid_page(&self, els: &[(u32, Item)], find: Option<&str>, max: usize) -> String {
         let q = find.map(str::to_lowercase);
-        let list: Vec<String> = els.iter().filter(|(_, e)| q.as_ref().is_none_or(|q| says(e, q))).map(|(n, e)| format!("p{n} {}", e.line)).collect();
+        let hide = if q.is_none() { clutter(els) } else { 0 };
+        let list: Vec<String> = els.iter().filter(|(_, e)| hide == 0 || !is_clutter(e)).filter(|(_, e)| q.as_ref().is_none_or(|q| says(e, q))).map(|(n, e)| format!("p{n} {}", e.line)).collect();
         let mut out = vec![self.droid_head()];
         if list.is_empty() {
             out.push(match (&q, &self.me.mob.now.blind) { (Some(_), _) => "맞는 요소 없음".into(), (_, Some(why)) => format!("보이는 요소 없음. {why}"), _ => "보이는 요소 없음. shot으로 확인하세요".into() });
@@ -462,6 +488,7 @@ impl Worker {
         let more = list.len().saturating_sub(max);
         out.extend(list.into_iter().take(max));
         if more > 0 { out.push(format!("… {more}개 더 있음. --find로 좁히세요")); }
+        if hide > 0 { out.push(clutter_line(hide)); }
         out.join("\n")
     }
 
@@ -514,7 +541,8 @@ impl Worker {
         if old.is_empty() || app != self.me.mob.now.pkg || title != self.me.mob.now.title && kept * 2 < els.len() || kept * 4 < els.len() {
             return vec![self.droid_page(&els, None, MOVED_LINES)];
         }
-        let mut lines: Vec<String> = els.iter().filter_map(|(n, e)| match old.get(n) {
+        let hide = clutter(&els);
+        let mut lines: Vec<String> = els.iter().filter(|(_, e)| hide == 0 || !is_clutter(e)).filter_map(|(n, e)| match old.get(n) {
             Some(o) if *o == e.line => None,
             Some(_) => Some(format!("~ p{n} {}", e.line)),
             None => Some(format!("+ p{n} {}", e.line)),
@@ -1094,6 +1122,22 @@ mod tests {
             { "i": 3, "p": 1, "c": "TextView", "t": "내 계정", "b": [0, 0, 500, 100], "f": "" },
         ]);
         assert_eq!(lines(v), ["button \"내 계정\""]);
+    }
+
+    #[test]
+    fn shapes_in_a_game_are_left_out() {
+        let of = |n: u32| (0..n).map(|i| (i, Item { kind: "image", photo: true, ..Item::default() })).collect::<Vec<_>>();
+        assert_eq!((clutter(&of(20)), clutter(&of(21))), (0, 21));
+        let named = (0..30).map(|i| (i, Item { kind: "image", photo: true, name: "알림".into(), ..Item::default() })).collect::<Vec<_>>();
+        assert_eq!(clutter(&named), 0);
+    }
+
+    #[test]
+    fn a_game_tells_nothing() {
+        let of = |name: &str, tall: i32| elements(&json!({ "w": 1000, "h": 2000, "nodes": [{ "i": 1, "c": "SurfaceView", "d": name, "b": [0, 0, 1000, tall], "f": "" }] }));
+        assert!(is_bare(&of("Game view", 2000), 1000, 2000));
+        assert!(!is_bare(&of("Game view", 300), 1000, 2000), "작은 이름표는 글이다");
+        assert!(!is_bare(&of(&"긴 글 ".repeat(20), 2000), 1000, 2000), "한 장을 채운 글은 읽을 것이다");
     }
 
     #[test]
