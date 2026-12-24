@@ -94,7 +94,7 @@ const args = ['--pipe', PIPE, '--log', path.join(tmp, 'log'), '--policy', path.j
 try {
   up(path.join(bin, 'pc-engine.exe'), args);
   up(path.join(bin, 'pc-relay.exe'), []);
-  for (let i = 0; i < 40 && (await pc('status')).code; i++) await sleep(100);
+  for (let i = 0; i < 40 && (await pc('status')).code; i++) await sleep(100); if ((await pc('status')).code) throw new Error('시험용 엔진이 켜지지 않음');
   for (let i = 0; i < 40 && !(await post('/api/x', Buffer.alloc(0))).status; i++) await sleep(100);
 
   // 등록

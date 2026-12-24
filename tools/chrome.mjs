@@ -76,6 +76,8 @@ export async function start({ headless = true, tag = 'test', policy = 'stop_on_m
     if (got.error || got.result.id !== id) throw new Error(got.error?.message || `확장 번호가 다름: ${got.result.id}`);
   } catch (e) { await stop(); throw e; }
   for (let i = 0; i < 100 && !(await pc('status')).out.includes('크롬 연결됨'); i++) await sleep(100);
+  const now = (await pc('status')).out;
+  if (!now.includes('크롬 연결됨')) { await stop(); throw new Error(`시험용 엔진과 크롬이 이어지지 않음: ${now}`); }
   /** MCP 서버로 켜서 말 걸기 */
   const mcp = () => {
     const p = spawn(path.join(bin, 'pc.exe'), ['mcp'], { env, stdio: ['pipe', 'pipe', 'inherit'] }), want = new Map();

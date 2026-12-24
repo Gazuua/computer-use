@@ -120,7 +120,7 @@ impl Lanes {
             _ => Lane::Pc,
         };
         match req {
-            Request::Do { steps } => self.steps(who, steps),
+            Request::Do { steps, brief } => self.steps(who, steps, brief),
             Request::Recent => (Response { ok: true, text: self.recent(who), bytes: 0 }, vec![]),
             req => self.send(lane, who, req, 0, true),
         }
@@ -132,7 +132,7 @@ impl Lanes {
         if v.is_empty() { "아직 해낸 단계가 없음".into() } else { v.join("\n") }
     }
 
-    fn steps(&self, who: &str, steps: Vec<Step>) -> Answer {
+    fn steps(&self, who: &str, steps: Vec<Step>, brief: bool) -> Answer {
         let (mut from, all) = (0, steps.len());
         let (mut ok, mut text) = (true, vec![]);
         let mut groups = split(steps, self.last(who, None));
@@ -143,7 +143,7 @@ impl Lanes {
             let first = !been.contains(&lane);
             been.push(lane);
             let n = steps.len();
-            let (r, _) = self.send(lane, who, Request::Do { steps }, from, first);
+            let (r, _) = self.send(lane, who, Request::Do { steps, brief }, from, first);
             from += n;
             text.push(r.text);
             ok = r.ok;
@@ -204,14 +204,14 @@ mod tests {
             std::thread::spawn(move || for j in rx { std::thread::sleep(Duration::from_millis(ms)); let _ = j.back.send((Response { ok: true, text: format!("{ms}:{}", j.from), bytes: 0 }, vec![])); });
         }
         let l = Arc::new(l);
-        let slow = { let l = l.clone(); std::thread::spawn(move || l.handle("a", Request::Do { steps: steps(r#"[{"click":"e1"}]"#) })) };
+        let slow = { let l = l.clone(); std::thread::spawn(move || l.handle("a", Request::Do { steps: steps(r#"[{"click":"e1"}]"#), brief: false })) };
         std::thread::sleep(Duration::from_millis(30));
         let t = Instant::now();
-        assert_eq!(l.handle("b", Request::Do { steps: steps(r#"[{"click":"p1"}]"#) }).0.text, "10:0");
+        assert_eq!(l.handle("b", Request::Do { steps: steps(r#"[{"click":"p1"}]"#), brief: false }).0.text, "10:0");
         assert!(t.elapsed() < Duration::from_millis(200));
         assert_eq!(slow.join().unwrap().0.text, "300:0");
         // a는 PC를, b는 폰을 쓰던 중이다
-        assert_eq!(l.handle("b", Request::Do { steps: steps(r#"[{"type":"x"}]"#) }).0.text, "10:0");
-        assert_eq!(l.handle("a", Request::Do { steps: steps(r#"[{"type":"x"},{"click":"p1"}]"#) }).0.text, "300:0\n10:1");
+        assert_eq!(l.handle("b", Request::Do { steps: steps(r#"[{"type":"x"}]"#), brief: false }).0.text, "10:0");
+        assert_eq!(l.handle("a", Request::Do { steps: steps(r#"[{"type":"x"},{"click":"p1"}]"#), brief: false }).0.text, "300:0\n10:1");
     }
 }

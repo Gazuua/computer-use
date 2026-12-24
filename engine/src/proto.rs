@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "cmd", rename_all = "lowercase")]
 pub enum Request {
     Look { window: Option<String>, #[serde(default)] all: bool, find: Option<String> },
-    Do { steps: Vec<Step> },
+    /// `brief`면 잘됐을 때 바뀐 것을 돌려주지 않는다.
+    Do { steps: Vec<Step>, #[serde(default)] brief: bool },
     /// 최근에 해낸 단계들. 번호를 `look`에 보이는 줄로 바꿔서, 저장해 두고 다시 쓸 수 있는 모양으로.
     Recent,
     /// 승인을 기다리는 동작을 한 번 실행한다. `note`는 사용자가 승인하며 한 말.
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn who_is_optional() {
         let a: Ask = serde_json::from_str(r#"{"cmd":"do","steps":[{"click":[1,2],"in":"w1"}],"who":"a"}"#).unwrap();
-        assert!(a.who == "a" && matches!(&a.req, Request::Do { steps } if steps[0].click == Some(Target::At([1, 2]))));
+        assert!(a.who == "a" && matches!(&a.req, Request::Do { steps, .. } if steps[0].click == Some(Target::At([1, 2]))));
         assert_eq!(serde_json::from_str::<Ask>(&serde_json::to_string(&a).unwrap()).unwrap().who, "a");
         let a: Ask = serde_json::from_str(r#"{"cmd":"status"}"#).unwrap();
         assert!(a.who.is_empty() && matches!(a.req, Request::Status));

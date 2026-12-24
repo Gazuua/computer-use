@@ -203,7 +203,7 @@ impl Worker {
         }
         self.granted = Some(p.need);
         self.doing = Some(p.card.clone());
-        let r = self.run(&p.steps, 0, true);
+        let r = self.run(&p.steps, 0, true, false);
         self.doing = None;
         let end = if r.ok { "승인" } else if self.pending.is_some() { "다시 확인" } else { "실패" };
         self.desk.done(p.card, end, r.ok, r.text.clone());

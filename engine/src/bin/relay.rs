@@ -166,7 +166,8 @@ fn handle(c: &Config, mut r: Request, turn: &AtomicU64) {
                 "/api/sign" => Ask::Sign { code: s("code"), sig: s("sig") },
                 "/api/hand" => Ask::Hand { target: None, what: String::new(), mine: true },
                 "/api/open" => Ask::Open { code: s("code"), key: s("key"), sig: s("sig"), w: v["w"].as_f64().unwrap_or(0.0), h: v["h"].as_f64().unwrap_or(0.0) },
-                _ => Ask::Deny { code: s("code") },
+                "/api/deny" => Ask::Deny { code: s("code") },
+                _ => { let _ = r.respond(Response::empty(404)); return; }
             };
             match engine(&ask) {
                 Ok(a) => send(r, 200, json!({ "ok": a.ok, "text": a.text })),

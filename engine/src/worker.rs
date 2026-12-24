@@ -222,7 +222,7 @@ impl Worker {
             Request::Deny { code } if self.desk.withdraw(&code, "거절", false, "사용자가 거절함".into()) => { self.hand.take(&code); Ok("거절함".into()) }
             Request::Look { window: None, .. } => Ok(self.windows()),
             Request::Look { window: Some(w), all, find } => self.look(&w, all, find.as_deref()),
-            Request::Do { steps } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps, from, first), vec![]) }
+            Request::Do { steps, brief } => { self.drop_pending("취소", "다른 조작을 해서 취소됨"); return (self.run(&steps, from, first, brief), vec![]) }
             Request::Approve { code, note } => match self.approve(&code, &note) {
                 Ok(p) => return (self.go(p), vec![]),
                 Err(e) => Err(e),
@@ -375,7 +375,7 @@ impl Worker {
 
     // ---- 하기 ----
 
-    fn run(&mut self, steps: &[Step], from: usize, first: bool) -> Response {
+    fn run(&mut self, steps: &[Step], from: usize, first: bool, brief: bool) -> Response {
         let t = Instant::now();
         let pc = (self.lane == Lane::Pc).then(|| {
             // 숨어 있다 다시 뜨는 창도 새 창이다 (트레이로 내려간 앱)
@@ -410,9 +410,11 @@ impl Worker {
         }
         self.granted = None;
         let acted = t.elapsed().as_millis();
+        // 크롬 탭에서 끝났으면 어느 탭인지는 알려야 한다
+        let skip = brief && ok && (pc.is_none() || self.me.web.cur.is_none());
         match &pc {
-            Some((user, busy, before)) => { out.extend(self.changes(before, ok)); self.give_back(*user, *busy, before); }
-            None => out.extend(self.droid_changes(ok, steps.last())),
+            Some((user, busy, before)) => { if !skip { out.extend(self.changes(before, ok)); } self.give_back(*user, *busy, before); }
+            None => if !skip { out.extend(self.droid_changes(ok, steps.last())) },
         }
         out.push(format!("({acted}ms + 확인 {}ms)", t.elapsed().as_millis() - acted));
         Response { ok, text: out.join("\n"), bytes: 0 }

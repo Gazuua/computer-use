@@ -34,7 +34,7 @@ flowchart LR
 |---|---|
 | `engine/` | 엔진, `pc` 명령, MCP 서버, 폰 중계 (Rust) |
 | `extension/` | 크롬 확장 (JavaScript, 빌드 없음) |
-| `commands/` | 추가 기능 (Python) |
+| `commands/` | 추가 기능 (Python)과 함께 들어 있는 저장한 명령 (JSON) |
 | `phone/` | 폰 앱: `app` 승인 · 원격 화면 (Java), `ctl` 폰 조작 (Kotlin) |
 | `tools/` | 시험, 폰 앱 만들기 |
 
@@ -53,6 +53,17 @@ cargo build --release
 ```powershell
 claude mcp add pc -s user -- "C:\Program Files\pc-engine\pc.exe" mcp
 ```
+
+`pc`는 `C:\Program Files\pc-engine\pc.exe`입니다. 셸에서 이름만으로 부르려면 그 폴더를 `PATH`에 더합니다.
+
+### 폰 잇기
+
+PC와 폰을 같은 tailnet에 두고 합니다. 중계는 엔진과 함께 설치돼 켜져 있습니다.
+
+1. `tailscale serve --bg --https=7940 http://127.0.0.1:7940`
+2. `node tools/apk.mjs`로 승인 앱을 만들고, 폰 브라우저에서 `https://PC이름.tailnet이름.ts.net:7940`을 열어 설치합니다. 폰 조작까지 쓰려면 `node tools/apk.mjs ctl`로 만들어 승인 앱의 설정에서 받습니다. 안드로이드 SDK와 JDK가 필요합니다.
+3. 관리자 권한 터미널에서 앱에 뜬 여덟 자리로 등록합니다: `pc-engine.exe --phone 번호`(승인), `pc-engine.exe --droid 번호`(폰 조작).
+4. 폰 조작 앱은 폰의 접근성 설정에서 켭니다.
 
 ## 쓰기
 

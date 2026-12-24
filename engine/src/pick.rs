@@ -35,7 +35,13 @@ fn quoted(s: &str) -> Option<(Glob, &str)> {
     let (mut out, mut it) = (vec![String::new()], s.char_indices());
     while let Some((i, c)) = it.next() {
         match c {
-            '"' => return Some((out, &s[i + 1..])),
+            '"' => {
+                // "홈"* 처럼 별표를 밖에 적어도 같은 뜻으로 받는다
+                let rest = &s[i + 1..];
+                let Some(r) = rest.strip_prefix('*') else { return Some((out, rest)) };
+                out.push(String::new());
+                return Some((out, r));
+            }
             '*' => out.push(String::new()),
             '\\' => out.last_mut()?.push(it.next()?.1),
             c => out.last_mut()?.push(c),
@@ -182,6 +188,7 @@ mod tests {
         let all = [see("button \"닫기\""), see("item \"엄마친구, 안녕, 오후 1:00\""), see("item \"엄마, 밥, 오후 2:00\""), see("button \"닫기\" [비활성]"), see("edit = \"\""), see("edit = \"친 글\""), see("edit \"검색\" = \"\"")];
         let one = |s: &str| Pick::parse(s).unwrap().one(&all);
         assert_eq!(one("item \"엄마, *\""), Ok(2));
+        assert_eq!(one("item \"엄마, \"*"), Ok(2));
         assert!(one("item \"엄마*\"").unwrap_err().starts_with("2개라"));
         assert!(one("item \"엄마\"").unwrap_err().contains("비슷한 것: \"엄마"));
         assert!(one("button \"닫기\"").is_err());

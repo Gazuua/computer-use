@@ -74,7 +74,7 @@ const OWN: [&str; 16] = ["sheet", "app", "when", "look", "do", "approve", "wait"
 fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
     let file = cmds::saved_file(name)?;
     let t = std::time::Instant::now();
-    Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps })).and_then(|(r, _)| {
+    Some(Saved::load(&file).and_then(|s| s.fill(name, args)).and_then(|steps| send(&Request::Do { steps, brief: true })).and_then(|(r, _)| {
         pc_engine::saved::note(name, t.elapsed().as_secs_f64(), r.ok, &r.text);
         if !r.ok {
             let (all, bad) = sheets::stops_since(name, pc_engine::saved::made(&file));
@@ -206,7 +206,7 @@ fn main() {
                 if let Err(e) = std::io::stdin().read_to_string(&mut src) { fail(e) }
             }
             match serde_json::from_str(src.trim_start_matches('\u{feff}')) {
-                Ok(steps) => Request::Do { steps },
+                Ok(steps) => Request::Do { steps, brief: false },
                 Err(e) => fail(format!("단계 형식 오류: {e}")),
             }
         }

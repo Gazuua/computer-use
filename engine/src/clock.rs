@@ -209,7 +209,7 @@ impl Clock {
         while let Some(name) = t.left.first().cloned() {
             let r = steps(&name).and_then(|steps| {
                 let t = Instant::now();
-                let r = self.lanes.handle(WHO, Request::Do { steps }).0;
+                let r = self.lanes.handle(WHO, Request::Do { steps, brief: false }).0;
                 saved::note(&name, t.elapsed().as_secs_f64(), r.ok, &r.text);
                 if r.ok { Ok(()) } else { Err(r.text) }
             });
@@ -275,6 +275,13 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 엔진은 폰 앱이 돌려준 글을 보고 갈린다. 앱에서 글을 고치면 여기서 알게.
+    #[test]
+    fn the_phone_app_still_says_these() {
+        let app = include_str!("../../phone/ctl/src/main/kotlin/io/github/gazuua/pcphone/Hands.kt");
+        for t in ["사용자가 폰에서 멈춤", "화면을 찍지 못함 ($why)", "사라짐"] { assert!(app.contains(t), "{t}"); }
+    }
 
     fn plan(at: &str, day: Option<u8>) -> Plan { Plan { at: at.into(), day, say: "a".into(), since: "2026-01-10 09:00".into(), ..Plan::default() } }
 

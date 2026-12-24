@@ -25,6 +25,12 @@ const PLACES: [&str; 21] = [
 /// 줄을 여럿 적을 수 있는 것
 const MANY: [&str; 8] = ["unless", "wait_for", "if", "beside", "except", "on", "clear", "until"];
 
+/// 단계에 적을 수 있는 이름 모두.
+pub fn step_words() -> Vec<String> {
+    let e = serde_json::from_str::<crate::proto::Step>(r#"{"?":1}"#).err().map(|e| e.to_string()).unwrap_or_default();
+    e.split("expected").nth(1).unwrap_or("").split('`').skip(1).step_by(2).map(str::to_string).collect()
+}
+
 /// 이 PC에서만 쓰는 것을 두는 폴더. 사람 이름 같은 것이 들어가므로 저장소에 두지 않는다.
 pub fn dir() -> PathBuf {
     std::env::var_os("PC_SAVED").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("pc-engine").join("saved"))
@@ -227,6 +233,18 @@ mod tests {
 
     fn made(args: &[&str], steps: &str) -> Saved {
         Saved { about: "시험".into(), args: args.iter().map(|s| s.to_string()).collect(), steps: serde_json::from_str(steps).unwrap() }
+    }
+
+    /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
+    #[test]
+    fn every_step_word_is_sorted() {
+        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as"];
+        let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
+        let mut all = step_words();
+        v.sort();
+        all.sort();
+        assert_eq!(all, v);
+        assert!(MANY.iter().all(|m| PLACES.contains(m)));
     }
 
     #[test]

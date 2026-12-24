@@ -39,7 +39,7 @@ try {
   up('wt.exe', ['-w', 'new', '--title', 'pc-term-wt', '--suppressApplicationTitle', ...run('pc-term-wt')]);
   up('pwsh', ['-NoProfile', '-Command', `Start-Process conhost.exe -ArgumentList '${run('pc-term-old').join(' ')}'`]);
   up('pwsh', ['-NoProfile', '-File', form]);
-  for (let i = 0; i < 40 && pc('status').code; i++) await sleep(100);
+  for (let i = 0; i < 40 && pc('status').code; i++) await sleep(100); if (pc('status').code) throw new Error('시험용 엔진이 켜지지 않음');
   for (const [name, title] of [['Windows Terminal', 'pc-term-wt'], ['예전 콘솔', 'pc-term-old']]) {
     const w = await find(title);
     let r = await act({ wait_for: '준비', in: w, wait: 8000 }, { wait_for: 'PS>', in: w });

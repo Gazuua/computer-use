@@ -16,7 +16,7 @@ const GUIDE: &str = "\
 look()에 phone이 보이면 사용자의 휴대폰도 같은 방법으로 조작한다: look(\"phone\"), do의 in에 \"phone\". 요소 번호는 p12처럼 p로 시작한다. PC와 폰은 동시에 되고, 다른 세션이 하고 있어도 기다리지 않는다. PC 창이든 폰이든 머리줄에 [사진에서 읽음]이 있으면 글자를 알려 주지 않는 화면이라 엔진이 사진에서 읽은 것이다. 글을 잘못 읽었을 수 있으니 금액과 이름은 shot으로 확인한다. 이름 없는 아이콘은 shot으로 무엇인지 보고 누를 때 as로 이름을 붙이면 다음부터 그 이름으로 보인다: {\"click\":[x,y],\"as\":\"알림\"}. 앱은 {\"open\":\"카카오톡\",\"in\":\"phone\"}, 뒤로·홈은 key back·home. 폰은 뒤에서 못 하고 사용자가 보는 화면이 바뀌므로 폰에서 하라고 했거나 폰에만 있는 일일 때만 쓴다. 잠겨 있으면 사용자에게 풀어 달라고 한다.
 찾고 견주고 모은 결과처럼 사용자가 나중에 다시 볼 것은 sheet로 표에 남기고 한 줄로 알린다. 폰 승인 앱의 「결과」에 나온다. 계좌번호·비밀번호·인증번호는 넣지 않는다.
 일이 끝나면 그 일을 하느라 새로 연 탭·창·앱을 닫는다. 사용자가 보려고 연 것과 원래 있던 것은 둔다. PC는 close에 new, 폰은 마지막 단계에 {\"close\":\"phone\",\"new\":true}.
-날마다 되풀이할 일은 저장한 명령을 터미널의 pc when으로 정한 시각에 돌게 한다. 사용자가 시각을 정했을 때만.
+날마다 되풀이할 일은 저장한 명령을 셸에서 \"C:\\Program Files\\pc-engine\\pc.exe\" when으로 정한 시각에 돌게 한다. 사용자가 시각을 정했을 때만.
 터미널은 찍힌 글까지 읽는다. 오래 걸리는 명령은 wait_for로 끝을 기다린다.
 결제·주문·이체·영구 삭제·디스크 포맷은 엔진이 멈추고 승인 번호를 준다. 폰과 PC 화면에 승인 요청이 뜨니 wait로 기다린다. approve는 사용자가 이 대화에서 직접 승인했을 때만, 그 말을 그대로 적어서 쓴다.
 로그인·캡차·본인 인증·비밀번호처럼 사용자가 직접 해야 하는 일은 hand로 넘긴다. 폰에 그 창이 뜨고 사용자가 원격으로 한다. wait로 끝나기를 기다렸다가 이어서 한다. 주식·코인 매매 주문은 엔진이 거절한다.";
@@ -120,7 +120,7 @@ fn base64(b: &[u8]) -> String {
 /// 추가 기능은 `pc 이름 …`으로 따로 켜서 돌린다. 표준 입력은 MCP가 쓰고 있어 넘기지 않는다.
 fn more(name: &str, args: &Value) -> Result<Value, String> {
     if !crate::cmds::list().iter().any(|c| c.name == name) { return Err(format!("없는 추가 기능: {name}")); }
-    let args: Vec<String> = match args.as_str() { Some(s) => serde_json::from_str(s).map_err(|e| format!("args 형식 오류: {e}"))?, None if args.is_null() => vec![], None => serde_json::from_value(args.clone()).map_err(|e| format!("args 형식 오류: {e}"))? };
+    let args: Vec<String> = list(args).and_then(serde_json::from_value).map_err(|e| format!("args 형식 오류: {e}"))?;
     if let Some(r) = crate::replay(name, &args) { return r.map(|t| json!({ "content": [{ "type": "text", "text": t }], "isError": false })); }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let o = std::process::Command::new(exe).arg(name).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
@@ -131,6 +131,11 @@ fn more(name: &str, args: &Value) -> Result<Value, String> {
 /// 저장한 명령이 있다고 이미 알려 준 앱과 사이트
 static TOLD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
+/// 배열을 글로 감싸 보내는 경우가 있다. 없으면 빈 배열.
+fn list(v: &Value) -> serde_json::Result<Value> {
+    match v { Value::String(s) => serde_json::from_str(s), Value::Null => Ok(json!([])), v => Ok(v.clone()) }
+}
+
 fn call(p: &Value) -> Result<Value, String> {
     let a = &p["arguments"];
     let word = |k: &str| a[k].as_str().map(str::to_string);
@@ -138,9 +143,8 @@ fn call(p: &Value) -> Result<Value, String> {
     let req = match p["name"].as_str().unwrap_or("") {
         "look" => Request::Look { window: word("target"), all: a["all"] == true, find: word("find") },
         "do" => {
-            // 배열을 글로 감싸 보내는 경우가 있다
-            let steps = match a["steps"].as_str() { Some(s) => serde_json::from_str(s), None => serde_json::from_value(a["steps"].clone()) };
-            Request::Do { steps: steps.map_err(|e| format!("단계 형식 오류: {e}"))? }
+            if a["steps"].is_null() { return Err("steps가 필요함".into()); }
+            Request::Do { steps: list(&a["steps"]).and_then(serde_json::from_value).map_err(|e| format!("단계 형식 오류: {e}"))?, brief: false }
         }
         "shot" => Request::Shot { window: need("target")?, max: None },
         "wait" => Request::Wait { code: need("code")?, secs: a["secs"].as_u64().unwrap_or(300).clamp(1, 3600) },
@@ -149,11 +153,8 @@ fn call(p: &Value) -> Result<Value, String> {
         "save" => {
             let body = match &a["steps"] {
                 Value::Null => None,
-                // 배열을 글로 감싸 보내는 경우가 있다
-                s => Some(serde_json::from_value(json!({
-                    "about": word("about").unwrap_or_default(), "args": if a["args"].is_null() { json!([]) } else { a["args"].clone() },
-                    "steps": match s.as_str() { Some(s) => serde_json::from_str(s).map_err(|e| format!("단계 형식 오류: {e}"))?, None => s.clone() },
-                })).map_err(|e| format!("단계 형식 오류: {e}"))?),
+                s => Some(list(&a["args"]).and_then(|args| list(s).map(|s| json!({ "about": word("about").unwrap_or_default(), "args": args, "steps": s })))
+                    .and_then(serde_json::from_value).map_err(|e| format!("단계 형식 오류: {e}"))?),
             };
             let made = body.is_some();
             let t = crate::save(word("name").as_deref(), body)?;
@@ -164,10 +165,8 @@ fn call(p: &Value) -> Result<Value, String> {
         "sheet" => {
             let body = match &a["rows"] {
                 Value::Null => None,
-                // 배열을 글로 감싸 보내는 경우가 있다
                 r => {
-                    let open = |v: &Value| match v.as_str() { Some(s) => serde_json::from_str(s), None => Ok(if v.is_null() { json!([]) } else { v.clone() }) };
-                    let v = open(r).and_then(|r| open(&a["cols"]).map(|c| json!({ "cols": c, "rows": r }))).and_then(serde_json::from_value);
+                    let v = list(r).and_then(|r| list(&a["cols"]).map(|c| json!({ "cols": c, "rows": r }))).and_then(serde_json::from_value);
                     Some(v.map_err(|e| format!("rows 형식 오류: {e}"))?)
                 }
             };
@@ -246,6 +245,9 @@ mod tests {
             let x = match v["type"].as_str() { Some("integer") => json!(1), Some("boolean") => json!(true), Some("array") => json!([]), _ => json!("e1") };
             assert!(serde_json::from_value::<pc_engine::proto::Step>(json!({ k: x })).is_ok(), "{k}");
         }
-        assert_eq!(steps.as_object().unwrap().len(), 32);
+        let (mut told, mut all) = (steps.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), pc_engine::saved::step_words());
+        told.sort();
+        all.sort();
+        assert_eq!(told, all);
     }
 }
