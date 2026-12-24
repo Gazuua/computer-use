@@ -11,5 +11,9 @@ public class BootReceiver extends BroadcastReceiver {
         String a = i == null ? null : i.getAction();
         if (!Intent.ACTION_BOOT_COMPLETED.equals(a) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) return;
         LinkService.start(c);
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) { // 깔리면서 앱이 꺼진다. 눌러서 다시 열 수 있게
+            Notices.channels(c);
+            Notices.update(c, BuildConfig.VERSION_NAME + "로 바뀜", null);
+        }
     }
 }

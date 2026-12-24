@@ -17,9 +17,9 @@ import java.net.URL;
 /**
  * 새 버전을 앱이 직접 받아 안드로이드 설치기에 넘긴다 (브라우저를 거치지 않는다) · 「폰 조작」 앱도 여기서 깐다
  * - 받은 것은 설치기의 임시 자리에만 둔다. 같은 열쇠로 서명한 것만 덮어 깔린다 (안드로이드가 확인한다)
- * - 확인 창은 늘 띄운다. 묻지 않고 깔면 앱이 말없이 꺼진다
+ * - 앱에서 「받기」를 누르면 확인 창 없이 깐다 (안드로이드가 안 된다고 하면 확인 창이 뜬다). Claude는 이 앱을 누를 수 없으니 누른 것은 사용자다
  * - 확인 창은 앱이 앞에 있을 때만 뜬다. 뒤에 있으면 알림을 누르거나 앱으로 돌아왔을 때 띄운다 (MainActivity.redraw)
- * - PC에서도 받게 할 수 있다 (pc app). 까는 것은 폰의 확인 창에서만 정한다
+ * - PC에서도 받게 할 수 있다 (pc app). 그때는 확인 창을 꼭 띄운다. PC가 이 앱을 말없이 바꾸지 못하게 (사용자 결정 2026-12-24)
  */
 final class Updater {
     private Updater() {}
@@ -71,7 +71,7 @@ final class Updater {
         }
         final Context app = c.getApplicationContext();
         new Thread(() -> {
-            String why = run(app, kind);
+            String why = run(app, kind, byPc);
             pct = -1;
             if (why != null) tell(app, why);
             MainActivity.changed();
@@ -122,7 +122,7 @@ final class Updater {
     }
 
     /** 못 했으면 까닭 */
-    private static String run(Context app, String kind) {
+    private static String run(Context app, String kind, boolean byPc) {
         PackageInstaller pi = app.getPackageManager().getPackageInstaller();
         for (PackageInstaller.SessionInfo s : pi.getMySessions()) drop(pi, s.getSessionId()); // 지난번에 확인하지 않은 것
         HttpURLConnection c = null;
@@ -140,7 +140,7 @@ final class Updater {
             PackageInstaller.SessionParams p = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             p.setAppPackageName(kind.equals("ctl") ? CTL : app.getPackageName());
             if (len > 0) p.setSize(len);
-            if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
+            if (Build.VERSION.SDK_INT >= 31) p.setRequireUserAction(byPc ? PackageInstaller.SessionParams.USER_ACTION_REQUIRED : PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
             fail = "설치 실패";
             id = pi.createSession(p);
             synchronized (Updater.class) {

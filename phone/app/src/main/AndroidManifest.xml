@@ -10,7 +10,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- 새 버전: 앱이 직접 받아 설치기에 넘긴다 · 앱에서 「받기」를 누른 것은 확인 창 없이 덮어 깐다 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
     <!-- 「폰 조작」 앱이 깔려 있는지 · 몇 버전인지 -->
     <queries>
