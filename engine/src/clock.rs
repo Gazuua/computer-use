@@ -108,7 +108,7 @@ fn why(text: &str) -> String {
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
-struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String }
+struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String }
 
 /// `unit`은 기다리는 시간의 잣대. 시험에서만 줄인다.
 pub struct Clock { pub lanes: Arc<Lanes>, pub desk: Arc<Desk>, pub droid: Arc<Droid>, pub hand: Arc<Hand>, pub unit: Duration }
@@ -138,7 +138,7 @@ impl Clock {
         }
         for (name, day) in &due {
             let p = &plans[*name];
-            let t = turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new() });
+            let t = turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new() });
             if Instant::now() < t.after { continue; }
             if p.say.is_empty() {
                 let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
@@ -146,7 +146,7 @@ impl Clock {
                 let at = Instant::now();
                 if phone { self.lanes.handle(WHO, Request::Tidy { start: true }); }
                 let over = self.go(t);
-                if phone { self.leave(); }
+                if phone { t.stuck = self.leave(); }
                 t.secs += at.elapsed().as_secs_f64();
                 if !over { continue; }
             }
@@ -206,16 +206,19 @@ impl Clock {
         true
     }
 
-    /// 끝나면 이번에 새로 뜬 앱을 닫고 홈으로. 승인을 기다리거나, 그사이 사용자가 다른 앱으로 갔으면 그대로 둔다.
-    fn leave(&self) {
+    /// 끝나면 이번에 새로 뜬 앱을 닫고 홈으로. 승인을 기다리거나, 그사이 사용자가 다른 앱으로 갔으면 그대로 둔다. 돌려주는 것은 못 닫은 까닭.
+    fn leave(&self) -> String {
         let here = |v: serde_json::Value| v["pkg"].as_str().is_some_and(|p| p.contains("launcher") || !p.is_empty() && p == self.droid.opened());
-        if self.desk.asking(Lane::Phone) || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| here(v)) { return; }
-        self.lanes.handle(WHO, Request::Tidy { start: false });
+        if self.desk.asking(Lane::Phone) || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| here(v)) { return String::new(); }
+        let r = self.lanes.handle(WHO, Request::Tidy { start: false }).0;
+        if !r.ok { return format!("앱을 닫지 못함: {}", r.text); }
+        r.text.find("못 닫음").map_or(String::new(), |i| r.text[i..].lines().next().unwrap_or("").into())
     }
 
     fn end(&self, name: &str, t: Turn) {
         let ok = t.bad.is_empty();
         let text = if ok { format!("{}개 됨 ({:.0}초)", t.done, t.secs) } else { format!("{}{}", if t.done > 0 { format!("{}개 됨 · ", t.done) } else { String::new() }, t.bad.join(" · ")) };
+        let text = if t.stuck.is_empty() { text } else { format!("{text} · {}", t.stuck) };
         self.close(name, t.day, ok, text);
     }
 

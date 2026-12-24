@@ -283,7 +283,11 @@ impl Worker {
                 } else { Err("이미 끝난 요청".into()) }
             }
             Request::Tidy { start: true } => { self.tidy_start(true); Ok("기억함".into()) }
-            Request::Tidy { .. } => self.tidy_end(true),
+            Request::Tidy { .. } => {
+                let r = self.tidy_end(true);
+                self.record("close", &r);
+                r
+            }
             Request::Html { target, up } => self.web_html(&target, up),
             Request::Table { target } => self.web_table(&target),
             Request::Shot { window, max } => self.shot(&window, max.unwrap_or(1600)).map(|(t, b)| { png = b; t }),

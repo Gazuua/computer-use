@@ -140,6 +140,13 @@ try {
   n = await news('포기');
   check('두 번 안 되면 알리고 나머지는 함', n && !n.ok && n.end === '다시 확인' && n.place.startsWith('1개 됨 · 하나: button "받기" 없음') && world.opened.join() === '가게,가게,둘째 가게', [n, world.opened]);
 
+  // 닫히지 않는 앱
+  world.clear(); world.glued = '가게';
+  plan('남음', { run: ['하나'] });
+  n = await news('남음');
+  check('못 닫은 앱은 결과에 적음', n?.ok && /^1개 됨 \(\d+초\) · 못 닫음: 가게$/.test(n.place) && world.apps.join() === '가게,메모,메시지,지도', [n, world.apps]);
+  delete world.glued;
+
   // 사용자가 폰을 쓰기 시작하면
   world.clear(); world.leave = true; world.broken = 9;
   plan('비킴', { run: ['하나'] });
@@ -175,7 +182,7 @@ try {
   world.glued = '가게';
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
-  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 5);
+  check('결과가 이 PC에 쌓임', fs.readFileSync(path.join(saved, '_log.txt'), 'utf8').trim().split('\n').length === 6);
   me.on = false; me.cur?.cut?.();
 } finally {
   for (const k of kids) k.kill();
