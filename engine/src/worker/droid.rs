@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 
 const MOVED_LINES: usize = 200;
 const TAP: u64 = 60;
+/// 비어 있는 화면이 채워지기를 기다리는 시간
+const LOADING: Duration = Duration::from_secs(2);
 const HOLD: u64 = 700;
 const LOST: &str = "화면이 바뀌어 그 요소가 없음. look을 다시 하세요";
 
@@ -65,7 +67,30 @@ pub(super) struct Mob {
     pic: Option<(Pic, f64)>,
     /// 마지막으로 읽은 때와 읽은 세션, 읽은 것
     read: Option<(Instant, String, Els)>,
+    /// 요소를 알려 준 적이 있는 앱. 비어 보이면 막 뜨는 중이다
+    speaks: Option<HashSet<String>>,
+    /// 마지막으로 정말 움직인 목록과 그 방향. None이면 손가락으로 밀어서 움직였다
+    rolled: Option<(Vec<u64>, bool, Option<u64>)>,
 }
+
+impl Mob {
+    fn speaks(&mut self) -> &mut HashSet<String> {
+        self.speaks.get_or_insert_with(|| std::fs::read_to_string(speaks_file()).unwrap_or_default().lines().map(str::to_string).collect())
+    }
+
+    /// 요소를 알려 주는 앱인지 적어 둔다. 엔진을 다시 켜도 첫 화면부터 기다릴 줄 알게.
+    fn speak(&mut self, pkg: &str, yes: bool) {
+        let all = self.speaks();
+        if pkg.is_empty() || !(if yes { all.insert(pkg.into()) } else { all.remove(pkg) }) { return; }
+        let mut v: Vec<&str> = all.iter().map(String::as_str).collect();
+        v.sort_unstable();
+        let file = speaks_file();
+        let _ = file.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(file, v.join("\n"));
+    }
+}
+
+fn speaks_file() -> PathBuf { PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("pc-engine").join("speaks.txt") }
 
 /// 세션마다 따로 두는 것.
 #[derive(Default)]
@@ -189,21 +214,26 @@ fn rolls(v: &Value) -> Vec<u64> {
 /// 목록이 그쪽으로 밀렸는지. 그대로 있는 머리줄과 아래 단추는 치지 않고, 목록 안의 것이 자리를 옮겼거나 반 넘게 새것인지 본다.
 /// 제목이 다시 펴지며 거꾸로 움직이는 앱이 있어 방향도 본다.
 fn moved(was: &[Item], now: &[Item], down: bool) -> bool {
+    type Row = (String, [i32; 4], usize);
     let photo = now.iter().any(|e| e.photo);
     // 사진에서는 무엇이 목록에 들었는지 모른다. 옆으로 넘어가는 광고는 밀린 것이 아니다
-    let list = |v: &[Item]| -> Vec<(String, [i32; 4])> { v.iter().filter(|e| e.roll.is_some() || e.photo).map(|e| (e.line.clone(), if e.photo { [0, e.at[1], 0, e.at[3]] } else { e.at })).collect() };
+    let list = |v: &[Item]| -> Vec<Row> {
+        v.iter().filter(|e| e.roll.is_some() || e.photo).map(|e| if e.photo { (e.line.clone(), [0, e.at[1], 0, e.at[3]], 1) } else { (e.line.clone(), e.at, e.name.chars().count().clamp(1, 20)) }).collect()
+    };
     let (was, now) = (list(was), list(now));
-    let mut steps: Vec<i32> = vec![];
-    for (l, at) in &now {
-        let mut old = was.iter().filter(|(w, _)| w == l);
+    let only = |v: &[Row], l: &str| v.iter().filter(|r| r.0 == l).count() == 1;
+    let mut steps: Vec<(i32, usize)> = vec![];
+    for (l, at, weight) in &now {
+        // 「광고」처럼 여럿 있는 글은 다른 자리의 것을 같은 것으로 보게 된다. 긴 이름일수록 믿는다
+        if !only(&was, l) || !photo && !only(&now, l) { continue; }
         // 화면 끝에 걸린 것은 잘려 보여서 한쪽 끝만 움직인다
-        if let (Some((_, b)), None) = (old.next(), old.next()) { steps.push([at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0)); }
+        if let Some((_, b, _)) = was.iter().find(|r| r.0 == *l) { steps.push(([at[1] - b[1], at[3] - b[3], at[0] - b[0], at[2] - b[2]].into_iter().max_by_key(|d| d.abs()).unwrap_or(0), *weight)); }
     }
-    let went: Vec<bool> = steps.iter().filter(|d| d.abs() > 8).map(|d| (*d < 0) == down).collect();
-    if went.len() > photo as usize { return went.iter().filter(|w| **w).count() * 2 > went.len(); }
+    let went: Vec<(bool, usize)> = steps.iter().filter(|(d, _)| d.abs() > 8).map(|(d, w)| ((*d < 0) == down, *w)).collect();
+    if went.len() > photo as usize { return went.iter().filter(|w| w.0).map(|w| w.1).sum::<usize>() * 2 > went.iter().map(|w| w.1).sum(); }
     // 사진에서는 카드마다 같은 글이 있어 자리까지 봐야 그대로인지 안다
-    let stay = now.iter().filter(|(l, at)| was.iter().any(|(w, b)| w == l && (!photo || (at[1] - b[1]).abs() <= 8))).count();
-    stay * 2 < now.len()
+    let stay: usize = now.iter().filter(|(l, at, _)| was.iter().any(|(w, b, _)| w == l && (!photo || (at[1] - b[1]).abs() <= 8))).map(|r| r.2).sum();
+    stay * 2 < now.iter().map(|r| r.2).sum()
 }
 
 pub(super) fn seen(els: &[(u32, Item)]) -> Vec<Seen<'_>> {
@@ -309,13 +339,24 @@ impl Worker {
     // ---- 보기 ----
 
     fn droid_read(&mut self, settle: bool) -> R<Vec<(u32, Item)>> {
-        let v = self.droid("tree", json!({ "settle": settle }))?;
+        let bare = |items: &[Item]| items.iter().all(|e| e.name.is_empty() && e.value.is_empty() && e.kind != "edit");
+        let mut v = self.droid("tree", json!({ "settle": settle }))?;
+        let mut items = elements(&v);
+        let t = Instant::now();
+        // 앱을 막 열면 잠깐 비어 있다. 그때 사진에서 읽으면 느리고 뜨는 화면을 읽게 된다
+        while bare(&items) && t.elapsed() < LOADING && v["pkg"].as_str().is_some_and(|p| self.mob.speaks().contains(p)) {
+            halted()?;
+            sleep(100);
+            v = self.droid("tree", json!({ "settle": settle }))?;
+            items = elements(&v);
+        }
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         if v["hidden"] == true { return Err("폰에 승인 앱이나 「폰 조작」 앱이 떠 있음. 그 화면은 보지도 누르지도 않음. key home으로 나갈 수 있음".into()); }
         if self.mob.els.len() > 30_000 { self.mob.els.clear(); self.mob.refs.clear(); }
-        let mut items = elements(&v);
         let (pkg, mut photo, mut blind) = (s("pkg"), false, None);
-        if !pkg.is_empty() && items.iter().all(|e| e.name.is_empty() && e.value.is_empty() && e.kind != "edit") {
+        if !bare(&items) { self.mob.speak(&pkg, true); }
+        else if !pkg.is_empty() {
+            self.mob.speak(&pkg, false);
             match self.droid_picture(&pkg, settle) { Ok(v) => (items, photo) = (v, true), Err(e) => blind = Some(e) }
         }
         let mut out = Vec::with_capacity(items.len());
@@ -415,10 +456,18 @@ impl Worker {
         })
     }
 
-    pub(super) fn droid_changes(&mut self, ok: bool) -> Vec<String> {
+    /// 하고 난 뒤 바뀐 것. `press`는 마지막에 누르거나 Enter를 쳤는지.
+    pub(super) fn droid_changes(&mut self, ok: bool, press: bool) -> Vec<String> {
         let (app, title) = (self.me.mob.now.pkg.clone(), self.me.mob.now.title.clone());
         let old: HashMap<u32, String> = self.me.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
-        let els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
+        let mut els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
+        let t = Instant::now();
+        // 눌렀더니 있던 것만 사라졌으면 새 내용이 아직 오는 중이다
+        while ok && press && !self.me.mob.now.photo && els.len() * 2 < old.len() && els.iter().all(|(n, _)| old.contains_key(n)) && t.elapsed() < LOADING {
+            if let Err(e) = halted() { return vec![e]; }
+            sleep(120);
+            els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
+        }
         self.droid_keep(&els);
         self.me.mob.sure = false;
         let kept = els.iter().filter(|(n, _)| old.contains_key(n)).count();
@@ -672,6 +721,15 @@ impl Worker {
         let push = |w: &mut Self, id: Option<u64>, finger: bool| w.droid("scroll", json!({ "node": id, "down": down, "pages": 1, "finger": finger }));
         let mut ids = order(self);
         let (mut at, mut lied, mut again) = (if finger { ids.len() } else { 0 }, finger || ids.is_empty(), true);
+        // 같은 화면에서 같은 쪽으로 또 밀면 앞에서 움직였던 것부터. 안 움직이던 것을 다시 밀어 보지 않는다
+        if let Some((was, way, id)) = &self.mob.rolled && !finger && *way == down {
+            match id {
+                // 광고 줄처럼 끼어드는 것이 있어 목록 전부가 같은지는 보지 않는다
+                Some(id) => at = ids.iter().position(|x| x == id).unwrap_or(0),
+                None if *was == ids => (at, lied) = (ids.len(), true),
+                None => {}
+            }
+        }
         for went in 0..pages {
             halted()?;
             loop {
@@ -685,8 +743,8 @@ impl Worker {
                     r => r?,
                 };
                 self.droid_read(false)?;
-                if moved(&was, &self.me.mob.now.items, down) { break; }
-                if by { return Ok(went); }
+                if moved(&was, &self.me.mob.now.items, down) { self.mob.rolled = Some((ids.clone(), down, ids.get(at).copied())); break; }
+                if by { self.mob.rolled = None; return Ok(went); }
                 lied |= v.as_u64() != Some(0);
                 at += 1;
             }
@@ -956,6 +1014,12 @@ mod tests {
         assert!(!moved(&was, &page(&["가", "나"], 160, "12:40"), true) && moved(&was, &page(&["가", "나"], 160, "12:40"), false));
         assert!(moved(&was, &page(&["라", "마", "바"], 100, "12:40"), true));
         assert!(!moved(&[], &[], true));
+        // 상품마다 붙는 짧은 글이 자리를 바꿔 보여도 상품이 움직인 쪽을 믿는다
+        let shop = |v: &[(&str, i32)]| -> Vec<Item> { v.iter().map(|(n, y)| Item { name: (*n).into(), ..el(n, *y, Some(1)) }).collect() };
+        let a = shop(&[("순한 비누 100g 4개, 5,900원", 900), ("광고", 1000), ("새 상품", 1100), ("올리브 비누 90g 8개, 9,900원", 2011)]);
+        let b = shop(&[("올리브 비누 90g 8개, 9,900원", 713), ("광고", 1200), ("새 상품", 1300), ("쌀 비누 120g 3개, 7,900원", 1677)]);
+        let c = shop(&[("올리브 비누 90g 8개, 9,900원", 713), ("광고", 1200), ("광고", 1800), ("쌀 비누 120g 3개, 7,900원", 1677)]);
+        assert!(moved(&a, &b, true) && moved(&a, &c, true) && !moved(&a, &b, false) && !moved(&a, &a, true));
     }
 
     #[test]

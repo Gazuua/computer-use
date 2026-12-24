@@ -55,6 +55,7 @@ class Hands : AccessibilityService() {
     private val nodes = HashMap<Long, AccessibilityNodeInfo>()
     private var count = System.currentTimeMillis() * 1000
     @Volatile private var moved = 0L // 화면이 마지막으로 바뀐 때
+    private var acted = 0L // 마지막으로 누르거나 민 때
     private lateinit var pill: Pill
     private lateinit var wake: PowerManager.WakeLock
 
@@ -90,7 +91,7 @@ class Hands : AccessibilityService() {
         ready()
         if (op == "shot") { pill.clear(); return shot(a.optInt("max", 1600)).also { pill.show() } }
         pill.show()
-        return when (op) {
+        val r = when (op) {
             "wake" -> Reply(null)
             "tree" -> Reply(tree(a.optBoolean("settle")))
             "act" -> Reply(act(node(a.getLong("node")), a.getString("do")))
@@ -102,6 +103,8 @@ class Hands : AccessibilityService() {
             "open" -> Reply(open(a.getString("what")))
             else -> throw Stop("폰 앱이 모르는 일: $op. 앱을 새 버전으로 바꾸세요")
         }
+        if (op != "tree" && op != "wake" && op != "scroll") acted = SystemClock.uptimeMillis()
+        return r
     }
 
     // ---- 상태 ----
@@ -148,11 +151,15 @@ class Hands : AccessibilityService() {
     /** 바뀌던 화면이 멎을 때까지. 계속 움직이는 화면도 있으니 3초까지만 */
     private fun settle() {
         val t = SystemClock.uptimeMillis()
-        Thread.sleep(150)
+        calm(250, 300, t + 3_000)
+    }
+
+    /** 화면이 `still`만큼 그대로이고, 마지막으로 한 일에서 `after`가 지날 때까지 */
+    private fun calm(still: Long, after: Long, end: Long) {
         while (true) {
             val now = SystemClock.uptimeMillis()
-            if (now - maxOf(moved, t) >= 250 || now - t > 3_000) return
-            Thread.sleep(40)
+            if (now - moved >= still && now - acted >= after || now > end) return
+            Thread.sleep(20)
         }
     }
 
@@ -274,6 +281,7 @@ class Hands : AccessibilityService() {
         val b = Rect(screen()).also { r -> n?.getBoundsInScreen(r) }
         var went = 0
         repeat(a.getInt("pages")) {
+            val from = SystemClock.uptimeMillis()
             if (a.optBoolean("finger")) {
                 val (low, high) = (b.top + b.height() * 3 / 4) to (b.top + b.height() / 4)
                 val (y, y2) = if (down) low to high else high to low
@@ -284,7 +292,10 @@ class Hands : AccessibilityService() {
                 gesture(listOf(first.continueStroke(line(b.centerX(), y2, b.centerX(), y2 + 1), 0, 150, false)))
             } else if (n?.performAction(if (down) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) != true) return went
             went++
-            Thread.sleep(350)
+            acted = SystemClock.uptimeMillis()
+            // 미끄러지는 동안에는 바뀌었다는 소식이 이어진다. 소식을 주지 않는 앱은 넉넉히 기다린다
+            calm(120, 200, acted + 900)
+            if (moved < from) Thread.sleep((acted + 350 - SystemClock.uptimeMillis()).coerceAtLeast(0))
         }
         return went
     }
