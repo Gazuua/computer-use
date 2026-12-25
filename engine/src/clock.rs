@@ -1,6 +1,7 @@
 //! 정해진 시각에 저장한 명령을 돌리거나 폰에 알린다. 일정은 `pc when`이 적고 여기서는 읽기만 한다.
 //! 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작한다. 잠금은 풀 수 없고, 쓰는 중인 앱을 가로채지 않는다.
-use crate::desk::Desk;
+//! `ask`면 그 시각에 폰으로 묻고 승인받은 다음 바로 시작한다.
+use crate::desk::{Card, Desk};
 use crate::droid::Droid;
 use crate::hand::Hand;
 use crate::lane::{Lane, Lanes};
@@ -20,6 +21,14 @@ use std::time::{Duration, Instant};
 const WHO: &str = "clock";
 /// 명령 하나를 해 보는 횟수. 저장한 명령은 이미 한 것을 건너뛰므로 다시 해도 된다
 const TRIES: u32 = 2;
+/// 승인하고 이만큼(초) 안에 시작하지 못하면 다시 묻는다. 잊고 있을 때 폰을 가져가지 않게
+const FRESH: u32 = 600;
+/// 승인한 직후(초)에는 어느 앱이 앞에 있어도 홈으로 나가 시작한다
+const JUST: u32 = 30;
+/// 거절했을 때 결과에 적는 글
+const NO: &str = "거절함";
+/// 승인하느라 앞에 와 있는 앱
+const APPROVER: &str = "io.github.gazuua.pcapprove";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +39,8 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub day: Option<u8>,
     /// 차례로 돌릴 저장한 명령
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub run: Vec<String>,
+    /// 시작하기 전에 폰으로 물어 승인받는다
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub ask: bool,
     /// 돌리지 않고 폰에 띄울 글
     #[serde(default, skip_serializing_if = "String::is_empty")] pub say: String,
     /// 정한 때 "2026-01-31 09:00". 이보다 앞선 차례는 하지 않는다
@@ -84,6 +95,7 @@ impl Plan {
         if !ok { return Err("시각은 08:00 모양으로".into()); }
         if self.day.is_some_and(|d| !(1..=28).contains(&d)) { return Err("날짜는 1일부터 28일까지. 29일부터는 없는 달이 있음".into()); }
         if self.run.is_empty() == self.say.is_empty() { return Err("돌릴 명령이나 알릴 글 가운데 하나만".into()); }
+        if self.ask && self.run.is_empty() { return Err("--ask는 돌릴 명령이 있을 때만".into()); }
         for n in &self.run { steps(n)?; }
         Ok(())
     }
@@ -97,8 +109,10 @@ impl Plan {
 
     pub fn text(&self) -> String {
         let what = if self.say.is_empty() { self.run.join(" · ") } else { format!("알림 「{}」", self.say) };
-        format!("{} {} {what}", self.day.map_or("매일".into(), |d| format!("매월 {d}일")), self.at)
+        format!("{} {}{what}", self.time(), if self.ask { "승인받고 " } else { "" })
     }
+
+    fn time(&self) -> String { format!("{} {}", self.day.map_or("매일".into(), |d| format!("매월 {d}일")), self.at) }
 }
 
 fn load(name: &str) -> Result<Saved, String> { Saved::load(&saved::dir().join(format!("{name}.json"))) }
@@ -110,7 +124,8 @@ fn steps(name: &str) -> Result<Vec<Step>, String> {
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
-struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool }
+/// `asked`는 기다리는 승인의 번호, `yes`는 승인받은 때.
+struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool, asked: String, yes: Option<Instant> }
 
 /// 엔진이 켜져 있는 동안 기억하는 것.
 #[derive(Default)]
@@ -135,7 +150,7 @@ impl Clock {
         loop {
             // 할 때가 됐는데 폰이 자고 있으면 천천히 본다. 볼 때마다 폰의 통신이 깬다
             let asleep = self.tick(&mut mem);
-            std::thread::sleep(self.unit * if asleep { 30 } else { 5 });
+            self.desk.nap(self.unit * if asleep { 30 } else { 5 });
         }
     }
 
@@ -149,42 +164,72 @@ impl Clock {
         let (now, mut asleep) = (now(), false);
         let last = |n: &String| ran.get(n).map_or("", |r| &r.day).max(mem.done.get(n).map_or("", |d| d));
         let due: BTreeMap<&String, String> = plans.iter().filter_map(|(n, p)| Some((n, p.due(&now, last(n))?))).collect();
+        for (code, yes) in self.desk.said() {
+            let Some(name) = mem.turns.iter().find(|(_, t)| t.asked == code).map(|(n, _)| n.clone()) else { continue };
+            let Some(mut t) = mem.turns.remove(&name) else { continue };
+            t.asked.clear();
+            if yes {
+                (t.yes, t.held, t.told) = (Some(Instant::now()), None, false);
+                mem.turns.insert(name, t);
+            } else {
+                t.bad.push(NO.into());
+                self.end(mem, &name, t);
+            }
+        }
         // 그날이 다 가도록 못 한 것. 일정을 지웠으면 그냥 잊는다
         let gone: Vec<String> = mem.turns.iter().filter(|(n, t)| due.get(n) != Some(&t.day)).map(|(n, _)| n.clone()).collect();
         for n in gone {
             let Some(mut t) = mem.turns.remove(&n) else { continue };
+            if let Some(c) = self.desk.take(&t.asked) { self.desk.done(c, "취소", false, "일정이 바뀌거나 날이 지남".into()); }
             if !plans.contains_key(&n) { continue; }
             t.bad.push(format!("못 함: {}", t.why));
             self.end(mem, &n, t);
         }
         for (name, day) in &due {
+            // 방금 거절한 것
+            if mem.done.get(*name) == Some(day) { continue; }
             let p = &plans[*name];
-            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false });
+            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false, asked: String::new(), yes: None });
             if Instant::now() < t.after { continue; }
             if p.say.is_empty() {
+                if p.ask && t.yes.is_none_or(|at| at.elapsed() > self.unit * FRESH) {
+                    if t.asked.is_empty() {
+                        let c = Card::new(Lane::Clock, &format!("{name} 시작"), &p.time(), &t.left, 0);
+                        t.asked = c.code.clone();
+                        self.desk.open(c);
+                    }
+                    t.why = "승인받지 못함".into();
+                    continue;
+                }
                 let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
-                if let Err((e, wait)) = self.ready(phone) {
+                if let Err((e, wait)) = self.ready(phone, t.yes) {
                     asleep |= wait == Wait::Asleep;
                     // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
                     if wait != Wait::You { t.held = None; }
-                    else if !t.told && t.held.get_or_insert_with(Instant::now).elapsed() > self.unit * 300 { t.told = true; self.desk.tell(name, &format!("시작하지 못하고 기다림: {e}"), false); }
+                    // 승인한 사람은 바로 시작할 줄 안다
+                    else if !t.told && t.held.get_or_insert_with(Instant::now).elapsed() >= self.unit * if p.ask { 0 } else { 300 } { t.told = true; self.desk.tell(name, &format!("시작하지 못하고 기다림: {e}"), false); }
                     t.why = e;
                     continue;
                 }
                 let at = Instant::now();
+                if phone && p.ask { self.lanes.handle(WHO, Request::Do { steps: vec![Step { key: Some("home".into()), r#in: Some("phone".into()), ..Step::default() }], brief: true }); }
                 if phone { self.lanes.handle(WHO, Request::Tidy { start: true }); }
                 let over = self.go(t);
                 if phone { t.stuck = self.leave(); }
                 t.secs += at.elapsed().as_secs_f64();
-                if !over { continue; }
+                if !over {
+                    // 승인한 김에 바로 한 번 더 한다. 나중에 불쑥 폰을 가져가지 않게
+                    if p.ask { (t.after, t.yes) = (Instant::now(), Some(Instant::now())); }
+                    continue;
+                }
             }
-            if let Some(t) = mem.turns.remove(*name) { if p.say.is_empty() { self.end(mem, name, t) } else { self.close(mem, name, t.day, true, p.say.clone()) } }
+            if let Some(t) = mem.turns.remove(*name) { if p.say.is_empty() { self.end(mem, name, t) } else { self.close(mem, name, t.day, "완료", p.say.clone()) } }
         }
         asleep
     }
 
-    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지.
-    fn ready(&self, phone: bool) -> Result<(), (String, Wait)> {
+    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지. `yes`는 승인받은 때.
+    fn ready(&self, phone: bool, yes: Option<Instant>) -> Result<(), (String, Wait)> {
         let no = |t: &str| Err((t.to_string(), Wait::Soon));
         let you = |t: &str| Err((t.to_string(), Wait::You));
         if STOP.load(Ordering::SeqCst) { return you("엔진이 정지돼 있음"); }
@@ -200,7 +245,9 @@ impl Clock {
         };
         if v["locked"] == true || v["off"] == true { return Err(("폰이 잠겨 있음".into(), Wait::Asleep)); }
         if v["paused"] == true { return you("폰에서 조작을 멈춰 둠"); }
-        if !v["pkg"].as_str().unwrap_or("").contains("launcher") { return no("폰을 쓰는 중"); }
+        let front = v["pkg"].as_str().unwrap_or("");
+        let given = yes.is_some_and(|at| front == APPROVER || at.elapsed() < self.unit * JUST);
+        if !given && !front.contains("launcher") { return no("폰을 쓰는 중"); }
         Ok(())
     }
 
@@ -252,14 +299,16 @@ impl Clock {
         let ok = t.bad.is_empty();
         let text = if ok { format!("{}개 됨 ({:.0}초)", t.done, t.secs) } else { format!("{}{}", if t.done > 0 { format!("{}개 됨 · ", t.done) } else { String::new() }, t.bad.join(" · ")) };
         let text = if t.stuck.is_empty() { text } else { format!("{text} · {}", t.stuck) };
-        self.close(mem, name, t.day, ok, text);
+        self.close(mem, name, t.day, if ok { "완료" } else if t.bad.last().is_some_and(|b| b == NO) { "거절" } else { "다시 확인" }, text);
     }
 
-    fn close(&self, mem: &mut Mem, name: &str, day: String, ok: bool, text: String) {
-        self.desk.tell(name, &text, ok);
+    /// 결과를 알리고 적는다. 사용자가 거절한 것은 적기만 한다.
+    fn close(&self, mem: &mut Mem, name: &str, day: String, end: &str, text: String) {
+        let ok = end == "완료";
+        if end != "거절" { self.desk.tell(name, &text, ok); }
         mem.done.insert(name.into(), day.clone());
         // 지난 것도 이 PC에만 쌓아 둔다
-        let row = [name, if ok { "완료" } else { "다시 확인" }, &text].map(|s| s.into());
+        let row = [name, end, &text].map(|s| s.into());
         // 백신이나 백업이 잠깐 잡고 있을 수 있다. 못 읽은 채로 쓰면 다른 일정의 기록이 지워진다
         for _ in 0..5 {
             if let Some(mut m) = records() {
@@ -315,6 +364,10 @@ mod tests {
     #[test]
     fn plans_are_checked() {
         assert!(plan("08:00", Some(28)).check().is_ok());
+        assert!(Plan { ask: true, ..plan("08:00", None) }.check().is_err(), "알리기만 하는 것은 물을 것이 없다");
+        // 전에 적어 둔 일정은 묻지 않고 시작한다
+        assert!(!serde_json::from_str::<Plan>(r#"{"at":"08:00","run":["a"],"since":""}"#).unwrap().ask);
+        assert_eq!(Plan { ask: true, say: String::new(), run: vec!["가".into(), "나".into()], ..plan("08:00", None) }.text(), "매일 08:00 승인받고 가 · 나");
         for p in [plan("8:00", None), plan("24:00", None), plan("08:60", None), plan("", None), plan("08:00", Some(0)), plan("08:00", Some(29)),
             Plan { say: String::new(), ..plan("08:00", None) }, Plan { run: vec!["없는 명령".into()], say: String::new(), ..plan("08:00", None) }] { assert!(p.check().is_err(), "{p:?}"); }
     }

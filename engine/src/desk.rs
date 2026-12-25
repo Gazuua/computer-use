@@ -1,5 +1,6 @@
 //! 승인을 기다리는 일(PC와 폰에 하나씩)과 끝난 일들. 폰 앱(중계)과 `pc wait`가 여기를 본다.
 use crate::lane::Lane;
+use crate::phone::random_hex;
 use crate::proto::Response;
 use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -15,13 +16,29 @@ pub fn now_ms() -> u64 {
 #[derive(Clone, Debug)]
 pub struct Card { pub lane: Lane, pub code: String, pub what: String, pub place: String, pub body: String, pub until: u64 }
 
+pub fn new_code() -> String {
+    let mut n = u64::from_str_radix(&random_hex(8), 16).unwrap_or(0) as usize;
+    let set = b"abcdefghjkmnpqrstuvwxyz23456789";
+    (0..4).map(|_| { let c = set[n % set.len()] as char; n /= set.len(); c }).collect()
+}
+
+impl Card {
+    /// 승인을 물을 것. 한 번 쓴 서명을 다시 쓸 수 없게 매번 다른 값을 넣는다.
+    pub fn new(lane: Lane, what: &str, place: &str, facts: &[String], until: u64) -> Card {
+        let code = new_code();
+        let body = serde_json::json!({ "code": code, "nonce": random_hex(16), "what": what, "place": place, "facts": facts, "until": until }).to_string();
+        Card { lane, code, what: what.into(), place: place.into(), body, until }
+    }
+}
+
 /// `news`는 폰에 알림으로도 띄울 것
 struct Done { card: Card, end: String, ok: bool, at: u64, reply: Response, news: bool }
 
 /// `hand`는 사용자가 폰에서 직접 할 일, `live`는 지금 하고 있는 것의 번호
 /// `app`은 폰에 깔린 승인 앱의 버전 번호(모르면 0), `get`은 폰이 받을 앱과 시킨 때
 /// `open`은 먼저 온 것부터, 올린 때의 `rev`와 함께. `busy`는 승인받아 하는 중인 것들
-struct Board { rev: u64, open: Vec<(u64, Card)>, hand: Option<Card>, live: String, busy: Vec<String>, done: VecDeque<Done>, seen: Option<Instant>, app: u64, get: Option<(String, u64)> }
+/// `said`는 일정이 물은 것에 온 답. 시계가 가져간다
+struct Board { said: Vec<(String, bool)>, rev: u64, open: Vec<(u64, Card)>, hand: Option<Card>, live: String, busy: Vec<String>, done: VecDeque<Done>, seen: Option<Instant>, app: u64, get: Option<(String, u64)> }
 
 pub struct Desk { m: Mutex<Board>, cv: Condvar }
 
@@ -30,7 +47,7 @@ impl Default for Desk { fn default() -> Self { Desk::new() } }
 impl Desk {
     pub fn new() -> Desk {
         // 시각에서 시작하면 엔진을 다시 켜도 폰이 기억하는 번호보다 크다
-        Desk { m: Mutex::new(Board { rev: now_ms(), open: vec![], hand: None, live: String::new(), busy: vec![], done: VecDeque::new(), seen: None, app: 0, get: None }), cv: Condvar::new() }
+        Desk { m: Mutex::new(Board { said: vec![], rev: now_ms(), open: vec![], hand: None, live: String::new(), busy: vec![], done: VecDeque::new(), seen: None, app: 0, get: None }), cv: Condvar::new() }
     }
 
     fn lock(&self) -> MutexGuard<'_, Board> {
@@ -51,7 +68,8 @@ impl Desk {
 
     pub fn open(&self, card: Card) {
         let mut b = self.lock();
-        if let Some(i) = b.open.iter().position(|(_, c)| c.lane == card.lane) { let (_, old) = b.open.remove(i); Self::finish(&mut b, old, "취소", false, "다른 조작을 해서 취소됨".into()); }
+        // 같은 곳에서 기다리던 것은 못 하게 된다. 일정끼리는 상관없다
+        if let Some(i) = b.open.iter().position(|(_, c)| c.lane == card.lane && card.lane != Lane::Clock) { let (_, old) = b.open.remove(i); Self::finish(&mut b, old, "취소", false, "다른 조작을 해서 취소됨".into()); }
         b.rev += 1;
         let rev = b.rev;
         b.open.push((rev, card));
@@ -74,6 +92,25 @@ impl Desk {
         Self::finish(&mut b, card, end, ok, text);
         drop(b);
         self.cv.notify_all();
+    }
+
+    /// 일정이 물은 것에 답한다. 시계를 깨운다.
+    pub fn answer(&self, code: &str, yes: bool) -> Option<Card> {
+        let mut b = self.lock();
+        let i = b.open.iter().position(|(_, c)| c.code == code)?;
+        let (_, card) = b.open.remove(i);
+        Self::finish(&mut b, card.clone(), if yes { "승인" } else { "거절" }, yes, if yes { "시작함" } else { "사용자가 거절함" }.into());
+        b.said.push((code.into(), yes));
+        self.cv.notify_all();
+        Some(card)
+    }
+
+    /// 그동안 온 답.
+    pub fn said(&self) -> Vec<(String, bool)> { std::mem::take(&mut self.lock().said) }
+
+    /// 쉰다. 답이 오면 바로 깬다.
+    pub fn nap(&self, long: Duration) {
+        drop(self.cv.wait_timeout_while(self.lock(), long, |b| b.said.is_empty()));
     }
 
     /// 스스로 한 일의 결과를 폰에 알린다. 기록에도 남는다.
@@ -153,6 +190,9 @@ impl Desk {
 
     /// 그 번호를 기다리는 곳.
     pub fn lane(&self, code: &str) -> Option<Lane> { self.lock().open.iter().find(|(_, c)| c.code == code).map(|(_, c)| c.lane) }
+
+    /// 서명받을 글.
+    pub fn body(&self, code: &str) -> Option<String> { self.lock().open.iter().find(|(_, c)| c.code == code).map(|(_, c)| c.body.clone()) }
 
     pub fn waiting(&self, code: &str) -> bool {
         self.lock().open.iter().any(|(_, c)| c.code == code)
@@ -275,6 +315,28 @@ mod tests {
         d.open(card("dddd", 60_000));
         assert!(d.take("cccc").is_none());
         assert!(d.wait("cccc", Duration::ZERO).text.contains("취소"));
+    }
+
+    #[test]
+    fn schedules_ask_on_their_own() {
+        let d = Arc::new(Desk::new());
+        let ask = |n: &str| Card::new(Lane::Clock, n, "매일 08:00", &["날씨".into()], 0);
+        let (a, b) = (ask("아침"), ask("저녁"));
+        assert!(a.code != b.code && a.body.contains(&a.code) && a.body.contains("날씨"));
+        d.open(card("aaaa", 60_000));
+        for c in [&a, &b] { d.open(c.clone()); }
+        // 서로도, 다른 승인도 취소하지 않는다
+        assert!([&a.code, &b.code, "aaaa"].iter().all(|c| d.waiting(c)) && !d.asking(Lane::Phone));
+        d.nap(Duration::from_millis(20));
+        assert!(d.said().is_empty());
+        let (d2, t) = (d.clone(), Instant::now());
+        let h = std::thread::spawn(move || { d2.nap(Duration::from_secs(10)); d2.said() });
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(d.answer(&a.code, true).unwrap().what, "아침");
+        assert_eq!(h.join().unwrap(), [(a.code.clone(), true)]);
+        assert!(t.elapsed() < Duration::from_secs(5) && d.answer(&a.code, true).is_none() && d.waiting(&b.code));
+        d.answer(&b.code, false);
+        assert!(d.said() == [(b.code.clone(), false)] && d.said().is_empty() && !d.wait(&b.code, Duration::ZERO).ok);
     }
 
     #[test]

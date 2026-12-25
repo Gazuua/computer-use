@@ -409,6 +409,21 @@ try {
   world.tour = tour; world.bank = 'send'; at = trip(); await pc('look', 'phone');
   o = await did({ repeat: [{ click: 'text "이체하기"' }], max: 3 });
   check('되풀이 안에서 승인이 필요하면 누르지 않고 멈춤', !at.taps.length && o.includes('승인이 필요한') && !/\[\w{4}\]/.test(o), JSON.stringify(at) + o);
+
+  // 누를 것을 찾은 다음에야 뜨는 창 (앱을 그날 처음 열면 나오는 광고)
+  const late = { reads: 0, shut: 0, in: false }, node = (i, t, y) => ({ i, p: 1, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' });
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
+    if (j.op === 'tree') {
+      const over = !late.in && !late.shut && ++late.reads > 1;
+      return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, node(5, '내 정보', 100), ...(late.in ? [node(4, '응모하기', 900), node(3, '닫기', 1800)] : over ? [node(3, '닫기', 1800)] : [node(2, '행사 보기', 900)])] };
+    }
+    if (j.op === 'act') { if (j.node === 3) late.shut++; if (j.node === 2) late.in = true; return null; }
+  };
+  await pc('look', 'phone'); await sleep(400); late.reads = 0; // 방금 읽은 것을 다시 쓰지 않게 쉰다
+  const t3 = Date.now();
+  o = await did({ repeat: [{ click: 'button "행사 보기"', if: 'button "행사 보기"' }, { wait: 50 }], clear: 'button "닫기"', until: 'button "응모하기"', max: 4, wait: 1000 });
+  check('찾는 동안 늦게 뜬 창도 닫고 누름', late.in && late.shut === 1 && o.includes('번 하고 끝남') && Date.now() - t3 < 5000, JSON.stringify(late) + o);
   world.tour = null;
 
   // 있을 때만, 이것이 보일 때까지

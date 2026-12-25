@@ -143,6 +143,8 @@ fn window(desk: Arc<Desk>, lanes: Arc<Lanes>, secs: u64) {
     loop {
         let (r, card) = desk.next(rev);
         rev = r;
+        // 일정은 폰으로만 묻는다. 쓰던 창 위에 불쑥 뜨지 않게
+        if card.lane == Lane::Clock { continue; }
         let (desk, lanes) = (desk.clone(), lanes.clone());
         std::thread::spawn(move || ask(&desk, &lanes, card, secs));
     }

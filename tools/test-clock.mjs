@@ -1,6 +1,7 @@
 // 정해진 시각에 스스로 하기 시험: 시험용 엔진 · 중계 · 가짜 폰. 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
 // node tools/test-clock.mjs
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -84,7 +85,10 @@ try {
   r = await pc('when', '월초', '1일', '09:30', '--say', '이자', '옮기는', '날');
   check('매월 알릴 것을 정함', r.code === 0 && r.out === '월초: 매월 1일 09:30 알림 「이자 옮기는 날」', r.out);
   check('목록', (await pc('when')).out.split('\n').length === 2);
-  for (const [a, why] of [[['x', '08:00', '없음'], '저장한 명령이 아님'], [['x', '08:00', '값'], '값을 넣어야'], [['x', '8시', '하나'], '08:00 모양'], [['x', '30일', '08:00', '하나'], '28일까지'], [['x', '08:00'], '하나만'], [['x'], '시각이 필요'], [['없음', 'off'], '그런 것이 없음']]) {
+  r = await pc('when', '물음', '08:00', '--ask', '하나', '둘');
+  check('승인받고 할 일을 정함', r.code === 0 && r.out === '물음: 매일 08:00 승인받고 하나 · 둘', r.out);
+  await pc('when', '물음', 'off');
+  for (const [a, why] of [[['x', '08:00', '없음'], '저장한 명령이 아님'], [['x', '08:00', '값'], '값을 넣어야'], [['x', '8시', '하나'], '08:00 모양'], [['x', '30일', '08:00', '하나'], '28일까지'], [['x', '08:00'], '하나만'], [['x', '08:00', '--ask'], '하나만'], [['x'], '시각이 필요'], [['없음', 'off'], '그런 것이 없음']]) {
     r = await pc('when', ...a); check(`거절: ${a.join(' ')}`, r.code !== 0 && r.out.includes(why), r.out);
   }
   r = await pc('when', '월초', 'off');
@@ -161,8 +165,56 @@ try {
   await sleep(600);
   check('멈춰 둔 폰은 건드리지 않음', !world.opened.length);
 
-  // 승인이 필요하면. 멈춤부터 풀면 앞의 일정이 시작될 수 있다
+  // 승인받고 시작하기. 멈춤부터 풀면 앞의 일정이 시작될 수 있다
   fs.rmSync(path.join(saved, '_when.json')); await sleep(300); world.clear();
+  const key = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }), other = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  fs.writeFileSync(path.join(tmp, 'none.json'), JSON.stringify({ key: key.publicKey.export({ type: 'spki', format: 'der' }).toString('hex'), name: '시험 폰' }));
+  const asked = (name, not) => until(async () => (await board()).opens.find((o) => o.code !== not && JSON.parse(o.body).what === `${name} 시작`));
+  const say = async (url, v) => JSON.parse((await post(url, Buffer.from(JSON.stringify(v)))).body.toString());
+  const sign = (c, k = key) => say('/api/sign', { code: c.code, sig: crypto.sign('sha256', Buffer.from('pc-approve\n' + c.body), k.privateKey).toString('hex') });
+  plan('물음', { ask: true, run: ['하나'] });
+  let c = await asked('물음');
+  check('그 시각에 폰으로 물음', c && JSON.parse(c.body).place === '매일 00:00' && JSON.parse(c.body).facts.join() === '하나', c);
+  await sleep(600);
+  check('승인 전에는 홈 화면이 보여도 시작하지 않음', !world.opened.length && !ran()['물음'] && (await board()).opens.length === 1);
+  await pc('do', JSON.stringify([{ key: 'home', in: 'phone' }]));
+  check('다른 조작을 해도 취소되지 않음', (await board()).opens[0]?.code === c.code);
+  r = await sign(c, other);
+  check('다른 열쇠의 서명은 거절', !r.ok && (await board()).opens.length === 1, r);
+  await sleep(400);
+  world.pkg = 'io.github.gazuua.pcapprove';
+  r = await sign(c); n = await news('물음');
+  check('승인하면 승인 앱에서 바로 시작', r.ok && r.text === '시작함' && n?.ok && n.place.startsWith('1개 됨') && world.opened.join() === '가게' && world.pressed.length === 1, [r, n, world.opened]);
+  check('같은 서명은 다시 못 씀', !(await sign(c)).ok && !(await board()).opens.length);
+
+  world.clear(); world.broken = 2; world.pkg = 'com.game.test';
+  plan('또', { ask: true, run: ['하나'] });
+  c = await asked('또'); await sleep(400);
+  let t = Date.now();
+  await pc('approve', c.code, '응 시작해'); n = await news('또');
+  check('승인한 직후면 쓰던 앱에서도 시작하고, 안 되면 바로 한 번 더', n?.ok && world.opened.join() === '가게,가게' && Date.now() - t < 600 * UNIT, [n, world.opened, Date.now() - t]);
+
+  world.clear();
+  plan('싫음', { ask: true, run: ['하나'] });
+  c = await asked('싫음');
+  r = await say('/api/deny', { code: c.code });
+  await until(() => ran()['싫음']);
+  await sleep(300);
+  const after = await board();
+  check('거절하면 그날은 하지도 알리지도 않음', r.ok && ran()['싫음']?.text === '거절함' && !world.opened.length && !after.opens.length && !after.recent.some((x) => x.what === '싫음'), [r, ran()['싫음'], after]);
+
+  world.paused = true;
+  plan('막힘', { ask: true, run: ['하나'] });
+  c = await asked('막힘'); await sign(c); n = await news('막힘');
+  check('승인했는데 시작할 수 없으면 바로 알림', n && !n.ok && n.place.includes('조작을 멈춰 둠'), n);
+  const c2 = await asked('막힘', c.code);
+  world.paused = false; await sleep(400);
+  check('한참 못 시작하면 다시 물음', c2 && !world.opened.length, [c2, world.opened]);
+  fs.rmSync(path.join(saved, '_when.json'));
+  check('일정을 치우면 물은 것도 거둠', await until(async () => !(await board()).opens.length));
+
+  // 승인이 필요하면
+  world.clear();
   plan('결제', { run: ['셋', '하나'] });
   n = await news('결제');
   const b = await board();
@@ -197,7 +249,7 @@ try {
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
   r = await pc('sheet', '루틴');
-  check('결과가 표에 쌓임', r.out.split('\n').length === 7 && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  check('결과가 표에 쌓임', r.out.split('\n').length === 10 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
   r = await pc('sheet', '명령 기록');
   check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();

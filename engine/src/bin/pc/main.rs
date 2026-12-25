@@ -22,6 +22,7 @@ pc save <이름> [파일|-]      그 단계들을 명령으로 저장 ({\"about\
 pc app [ctl]                 폰에 승인 앱(ctl이면 폰 조작 앱)의 새 버전을 받게 함. 설치 창의 「업데이트」는 사용자가 누름
 pc when                      정해진 시각에 스스로 할 일과 마지막 결과
 pc when <이름> [1일] 08:00 <저장한 명령>…    매일(날짜를 적으면 매월) 그 시각에 차례로. 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작
+pc when <이름> [1일] 08:00 --ask <저장한 명령>…   그 시각에 폰으로 묻고 승인하면 바로 시작
 pc when <이름> [1일] 08:00 --say \"글\"       돌리지 않고 폰에 알리기만. pc when <이름> off로 치움
 pc sheet                     모아 둔 결과의 표 목록. 사용자는 폰 승인 앱의 「결과」에서 봄
 pc sheet <표> [파일|-]       표에 줄을 더함 ({\"cols\":[\"상품\",\"가격\"],\"rows\":[[\"물\",900]]}). 파일이 없으면 내용을 보여 줌. pc sheet <표> off로 치움
@@ -119,7 +120,9 @@ fn when(a: &[String]) -> Result<String, String> {
     let rest = a.get(1 + day.is_some() as usize..).unwrap_or_default();
     let (at, rest) = rest.split_first().ok_or("시각이 필요함. 예: pc when 아침 08:00 명령")?;
     let say = rest.first().is_some_and(|x| x == "--say");
-    let p = clock::Plan { at: at.clone(), day, since: clock::now(), run: if say { vec![] } else { rest.to_vec() }, say: if say { rest[1..].join(" ") } else { String::new() } };
+    let ask = rest.first().is_some_and(|x| x == "--ask");
+    let rest = &rest[ask as usize..];
+    let p = clock::Plan { at: at.clone(), day, ask, since: clock::now(), run: if say { vec![] } else { rest.to_vec() }, say: if say { rest[1..].join(" ") } else { String::new() } };
     p.check()?;
     let t = format!("{name}: {}", p.text());
     all.insert(name.clone(), p);

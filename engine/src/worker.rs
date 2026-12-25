@@ -10,7 +10,7 @@ mod tidy;
 mod web;
 
 use crate::chrome::Link;
-use crate::desk::{Card, Desk, now_ms};
+use crate::desk::{Card, Desk, new_code, now_ms};
 use crate::droid::Droid;
 use crate::hand::Hand;
 use crate::input;
@@ -21,7 +21,7 @@ use crate::policy::{Gate, Policy, To, is_secret, strictest, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
 use crate::uia::{El, Told, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
-use consent::{Consent, Pending, facts, is_money, new_code, presses};
+use consent::{Consent, Pending, facts, is_money, presses};
 use photo::View;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -214,7 +214,9 @@ impl Worker {
         if self.hand.busy() && !matches!(req, Request::Hand { mine: true, .. } | Request::Open { .. }) {
             return (Response { ok: false, text: "사용자가 폰에서 직접 하는 중. 끝난 뒤 다시 하세요 (넘긴 일이면 wait로 기다림)".into(), bytes: 0 }, png);
         }
+        let ours = matches!(&req, Request::Approve { code, .. } | Request::Sign { code, .. } | Request::Deny { code } if self.desk.lane(code) == Some(Lane::Clock));
         let r = match req {
+            req if ours => self.answer(&req),
             Request::Hand { target, what, mine } => self.hand_offer(target.as_deref(), &what, mine),
             Request::Open { code, key, sig, w, h } => self.hand_open(&code, &key, &sig, (w, h)),
             // 사용자가 PC에서 직접 하고 대화로 알려 준 경우

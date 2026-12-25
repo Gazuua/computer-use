@@ -58,12 +58,6 @@ pub(super) fn told(button: bool, name: &str, value: &str) -> Option<String> {
     Some(squeeze(l.trim_start_matches(": "), 120)).filter(|l| !l.is_empty())
 }
 
-pub(super) fn new_code() -> String {
-    let mut n = u64::from_str_radix(&random_hex(8), 16).unwrap_or(0) as usize;
-    let set = b"abcdefghjkmnpqrstuvwxyz23456789";
-    (0..4).map(|_| { let c = set[n % set.len()] as char; n /= set.len(); c }).collect()
-}
-
 /// 초점이 있는 단추를 누르는 키인지. shift나 ctrl을 함께 눌러도 눌린다.
 pub(super) fn presses(combo: &str) -> bool { matches!(combo.rsplit('+').next().unwrap_or(""), "enter" | "return" | "space") }
 
@@ -135,21 +129,17 @@ impl Worker {
     }
 
     pub(super) fn hold(&mut self, need: Consent, steps: &[Step]) -> String {
-        let code = new_code();
         let mut shown: Vec<String> = need.facts.iter().take(FACTS).cloned().collect();
         if need.facts.len() > FACTS { shown.push(format!("그 밖에 {}줄", need.facts.len() - FACTS)); }
         let until = if self.pol.approve_minutes == 0 { 0 } else { now_ms() + self.pol.approve_minutes * 60_000 };
-        // 한 번 쓴 서명을 다시 쓸 수 없게 매번 다른 값을 넣는다
-        let body = serde_json::json!({
-            "code": code, "nonce": random_hex(16), "what": need.what, "place": need.place, "facts": shown, "until": until,
-        }).to_string();
+        let card = Card::new(self.lane, &need.what, &need.place, &shown, until);
+        let code = &card.code;
         let mut text = format!("승인 필요 [{code}]\n  {}\n  {}", need.what, need.place);
         for f in &shown { text += &format!("\n  - {f}"); }
         if Phone::load(&self.phone).is_some() {
             text += &format!("\n  폰 앱에 요청을 보냄{}. 결과: wait {code}", if self.desk.phone_near() { "" } else { " (지금은 폰이 연결돼 있지 않음)" });
         }
         text += &format!("\n  사용자가 대화에서 승인하면: approve {code} \"사용자가 한 말\"");
-        let card = Card { lane: self.lane, code, what: need.what.clone(), place: need.place.clone(), body, until };
         self.desk.open(card.clone());
         self.pending = Some(Pending { card, need, steps: steps.to_vec(), who: self.who.clone() });
         text
@@ -189,6 +179,29 @@ impl Worker {
         let p = self.claim(code)?;
         self.record("sign", &Ok(format!("{} | {} | 폰: {}", p.need.what, p.need.place, phone.name)));
         Ok(p)
+    }
+
+    /// 일정이 시작해도 되는지 물은 것의 답. 하는 것은 시계라 여기서는 답만 전한다.
+    pub(super) fn answer(&mut self, req: &Request) -> R<String> {
+        let (code, verb, by) = match req {
+            Request::Approve { code, note } if note.trim().is_empty() => return Err(format!("사용자가 한 말을 함께 적으세요: {code}")),
+            Request::Approve { code, note } => (code, "approve", format!("사용자: {}", squeeze(note, 200))),
+            Request::Sign { code, sig } => {
+                let phone = Phone::load(&self.phone).ok_or("등록된 폰이 없음")?;
+                let body = self.desk.body(code).ok_or("이미 끝난 요청")?;
+                if !phone.signed(&body, sig) {
+                    self.record("sign", &Err("서명이 맞지 않음".into()));
+                    return Err("서명이 맞지 않음".into());
+                }
+                (code, "sign", format!("폰: {}", phone.name))
+            }
+            Request::Deny { code } => (code, "deny", String::new()),
+            _ => return Err("승인이 아님".into()),
+        };
+        let yes = verb != "deny";
+        let card = self.desk.answer(code, yes).ok_or("이미 끝난 요청")?;
+        self.record(verb, &Ok(format!("{} | {} | {by}", card.what, card.place)));
+        Ok(if yes { "시작함" } else { "거절함" }.into())
     }
 
     pub(super) fn go(&mut self, p: Pending) -> Response {

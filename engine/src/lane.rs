@@ -8,8 +8,9 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
+/// `Clock`은 맡기는 곳이 아니라, 일정이 시작해도 되는지 묻는 승인의 자리다.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Lane { Pc, Phone }
+pub enum Lane { Pc, Phone, Clock }
 
 /// `from`은 나눈 묶음의 앞에 있던 단계 수. 답에 적는 번호를 잇는다. `first`는 이번 do에서 이쪽이 처음 받는 묶음인지.
 pub struct Job { pub who: String, pub req: Request, pub from: usize, pub first: bool, pub back: Sender<Answer> }
@@ -107,7 +108,7 @@ impl Lanes {
 
     fn send(&self, lane: Lane, who: &str, req: Request, from: usize, first: bool) -> Answer {
         let (back, rx) = channel();
-        let _ = match lane { Lane::Pc => &self.pc, Lane::Phone => &self.phone }.send(Job { who: who.into(), req, from, first, back });
+        let _ = match lane { Lane::Phone => &self.phone, Lane::Pc | Lane::Clock => &self.pc }.send(Job { who: who.into(), req, from, first, back });
         rx.recv().unwrap_or_else(|_| (Response { ok: false, text: "엔진 내부 오류".into(), bytes: 0 }, vec![]))
     }
 

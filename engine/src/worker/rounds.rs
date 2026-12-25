@@ -38,7 +38,7 @@ impl Worker {
                 self.record("click", &Ok(format!("{}바퀴 {name}", n + 1)));
             }
             for (i, q) in inner.iter().enumerate() {
-                let r = halted().and_then(|_| self.guarded(q));
+                let r = halted().and_then(|_| if i == 0 && s.each.is_none() { self.uncovered(s, q) } else { self.guarded(q) });
                 self.record(q.verbs().first().unwrap_or(&"?"), &r);
                 if let Err(e) = r { return Err(format!("{}바퀴 {}번째 단계: {}", n + 1, i + 1, self.no_ask(e))); }
             }
@@ -48,6 +48,19 @@ impl Worker {
             None if s.each.is_some() => Ok(tally(done, "max까지만 함")),
             None => Ok(format!("{max}번")),
         }
+    }
+
+    /// 바퀴의 첫 단계. 누를 것을 찾는 동안 늦게 뜬 창이 가리면 닫고 다시 찾는다.
+    /// 뒤의 단계와 `each`의 단계는 들어간 페이지에서 하는 것이라 닫지 않는다.
+    fn uncovered(&mut self, s: &Step, q: &Step) -> R<String> {
+        if s.clear.is_none() || q.unless.is_some() { return self.guarded(q); }
+        let q = Step { unless: s.clear.clone(), ..q.clone() };
+        for _ in 0..=SHUTS {
+            let r = self.guarded(&q)?;
+            if r != replay::HERE { return Ok(r); }
+            self.clear(s)?;
+        }
+        Err(format!("{} 단추를 {SHUTS}번 눌러도 닫히지 않음", first(&s.clear)))
     }
 
     /// 되풀이 안에서는 승인을 기다렸다 이어 가지 않는다. 처음부터 다시 돌면 이미 누른 것을 또 누를 수 있다.
