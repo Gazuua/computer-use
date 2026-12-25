@@ -37,7 +37,7 @@ pc status
       focus open close wait wait_for / 좌표를 쓸 때는 in
 번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
     창은 앱 \"제목\". 나타날 때까지 기다리고, 하나로 정해지지 않으면 멈춤
-    unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
+    unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도, else: 안 나타나면 이 말로 멈춤 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
 되풀이: {\"repeat\":[단계], \"until\":\"끝낼 줄\", \"clear\":\"닫을 단추\", \"on\":\"이 화면에서만\", \"max\":10}
     폰의 목록은 \"each\":\"text \\\"*원\\\"\"를 더하면 하나씩 들어갔다 나옴. beside(옆에 이것이 있는 것만) except(이것은 빼고)
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
@@ -45,7 +45,7 @@ pc status
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus
 폰: open에 앱 이름이나 주소, in은 phone / key back home recents notifications enter backspace
     close에 앱 이름과 in phone이면 그 앱을 닫음. {\"close\":\"phone\",\"new\":true}는 이번에 새로 뜬 앱을 모두 닫음
-    right는 길게 누르기, drag는 밀기, scroll 3이 한 화면쯤, \"mouse\":true면 손가락으로 누름
+    right는 길게 누르기, drag는 밀기, scroll 3이 한 화면쯤, click에 \"down\":27이면 그 글에서 화면 높이의 27% 아래, \"mouse\":true면 손가락으로 누름
 글자를 안 알려 주는 창과 폰 앱은 사진에서 읽음([사진에서 읽음]). 이름 없는 아이콘은 click이나 hover에 \"as\":\"알림\"을 붙여 이름을 기억시킴
 앱도 뒤에 둔 채 조작함. 못 하는 단계만 사용자의 손이 멎기를 기다려 앞에서 하고 쓰던 창을 돌려놓음
 예: pc do '[{\"type\":\"안녕\",\"into\":\"e3\"},{\"key\":\"ctrl+s\"}]'";

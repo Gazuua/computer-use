@@ -10,6 +10,7 @@ const PATIENT: Duration = Duration::from_secs(5);
 pub(super) const HOPELESS: Duration = Duration::from_secs(2);
 /// 건너뛴 까닭
 pub(super) const HERE: &str = "이미 있어 건너뜀";
+pub(super) const LATE: &str = "기다려도 나타나지 않음";
 const NONE: &str = "없어서 건너뜀";
 /// 적어 두는 단계 수
 const KEEP: usize = 60;
@@ -129,7 +130,11 @@ impl Worker {
         self.patience = s.wait.filter(|_| s.wait_for.is_none() && s.repeat.is_none()).map(|ms| Duration::from_millis(ms.min(60_000)));
         let r = self.step(s);
         (self.patience, self.skip) = (None, vec![]);
-        match r { Err(e) if e == HERE => Ok(e), r => r }
+        match r {
+            Err(e) if e == HERE => Ok(e),
+            Err(e) if e == LATE => Err(s.r#else.clone().unwrap_or(e)),
+            r => r,
+        }
     }
 
     pub(super) fn once(&mut self, s: &Step) -> R<String> {

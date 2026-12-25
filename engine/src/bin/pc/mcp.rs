@@ -43,6 +43,8 @@ fn tools() -> Value {
             "unless": many("이 줄(edit \"검색\", 창은 앱 \"제목\")이 이미 보이면 건너뛴다. 여럿이면 하나라도"),
             "if": many("이 줄이 보일 때만 한다. 여럿이면 하나라도"),
             "wait_for": many("이 글이 나타날 때까지. 여럿이면 하나라도. wait로 최대 시간(ms)"),
+            "else": text("wait_for가 끝내 안 나타나면 이 말로 멈춘다"),
+            "down": { "type": "integer", "description": "폰만. click의 글에서 화면 높이의 몇 % 아래를 누른다. 음수면 위. 글자가 없는 것을 저장한 명령에서 누를 때" },
             "repeat": { "type": "array", "items": { "type": "object" }, "description": "이 단계들을 되풀이한다. 아래 값들은 repeat와 함께만 쓴다" },
             "until": many("이 줄이 보이면 끝. 한 바퀴마다 wait(ms, 기본 3000)까지 기다려 본다"),
             "each": text("폰만. 바퀴마다 이 줄(text \"*원\")에 맞는 것을 하나씩 누르고 repeat의 단계를 한 다음 목록으로 돌아온다. 안 보이면 아래로 밀고 더 없으면 끝. on이 꼭 필요함"),

@@ -596,6 +596,7 @@ impl Worker {
     fn step(&mut self, s: &Step) -> R<String> {
         if s.repeat.is_some() { return self.repeat(s); }
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
+        if s.down.is_some() { return Err("down은 아직 폰에서만 됨".into()); }
         if s.r#as.is_some() && match &s.r#in { Some(t) => self.tab_spec(t)?, None => self.me.web.cur }.is_some() { return Err(photo::NO_AS.into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
@@ -741,7 +742,7 @@ impl Worker {
                 let v = self.view(w, false)?;
                 let hit = wants.iter().any(|(pick, q)| if let Some(p) = pick { v.shows(p) } else { v.says(q) || v.els.iter().any(|(_, e)| e.useful(false) && (e.line().to_lowercase().contains(q) || e.screen.iter().flatten().any(|l| l.to_lowercase().contains(q)))) });
                 if hit { return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())); }
-                if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
+                if t.elapsed() > limit { return Err(replay::LATE.into()); }
                 sleep(100);
             }
         }

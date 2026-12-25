@@ -426,6 +426,20 @@ try {
   check('찾는 동안 늦게 뜬 창도 닫고 누름', late.in && late.shut === 1 && o.includes('번 하고 끝남') && Date.now() - t3 < 5000, JSON.stringify(late) + o);
   world.tour = null;
 
+  // 글자가 없는 것은 옆의 글에서 얼마 떨어졌는지로 누른다. 없으면 정해 둔 말로 멈춘다
+  const hits2 = [];
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, node(2, '상자 고르기', 100)] };
+    if (j.op === 'touch') { hits2.push(j.path); return null; }
+  };
+  await pc('look', 'phone'); await sleep(400);
+  o = await did({ click: 'button "상자 고르기"', down: 40 });
+  check('글에서 떨어진 자리를 누름', JSON.stringify(hits2) === '[[[500,945]]]', JSON.stringify(hits2) + o);
+  o = await did({ wait_for: 'text "빨간 상자"', wait: 100, else: '빨간 상자가 없어 열지 않음' }, { click: 'button "상자 고르기"' });
+  check('안 나타나면 정해 둔 말로 멈춤', o.includes('1 wait_for 실패: 빨간 상자가 없어 열지 않음') && hits2.length === 1, o);
+  world.tour = null;
+
   // 있을 때만, 이것이 보일 때까지
   world.bank = ''; world.at = 'home'; await pc('look', 'phone');
   o = await did({ repeat: [{ click: 'button "가게"', if: 'button "가게"' }, { click: 'button "주문서로"', if: 'button "주문서로"' }], until: ['text "없는 글"', 'button "결제하기"'], max: 5 });

@@ -238,7 +238,7 @@ mod tests {
     /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
     #[test]
     fn every_step_word_is_sorted() {
-        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as"];
+        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as", "down", "else"];
         let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
         let mut all = step_words();
         v.sort();

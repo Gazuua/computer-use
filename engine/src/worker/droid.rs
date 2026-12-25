@@ -325,8 +325,12 @@ fn same_row(a: &[String], b: &[String]) -> bool { a == b || a.len() == b.len() &
 
 /// 잘못 읽은 것까지 같은 이름으로 볼지. 사람 이름 같으면 똑같을 때만. 「김민수」와 「김민주」는 낱자 하나 차이다.
 pub(super) fn same_word(read: &str, name: &str) -> bool {
+    const VERBS: [&str; 18] = ["받기", "닫기", "보기", "쓰기", "찾기", "넣기", "빼기", "담기", "열기", "끄기", "켜기", "하기", "주기", "사기", "팔기", "접기", "걷기", "듣기"];
     const FAMILY: &str = "김이박최정강조윤장임한오서신권황안송전홍유고문양손배백허남심노하곽성차주우구민류나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모";
     let t = eye::squash(name);
+    // 「받기」와 「닫기」도 낱자 하나 차이다. 둘 다 단추에 흔한 말이면 잘못 읽은 것이 아니라 다른 단추다
+    let verb = |t: &str| { let v: Vec<char> = t.chars().collect(); let w: String = v[v.len().saturating_sub(2)..].iter().collect(); VERBS.contains(&w.as_str()).then_some(w) };
+    if let (Some(a), Some(b)) = (verb(&eye::squash(read)), verb(&t)) && a != b { return false; }
     let person = t.chars().count() == 3 && t.chars().all(|c| ('가'..='힣').contains(&c)) && t.chars().next().is_some_and(|c| FAMILY.contains(c));
     if person { eye::squash(read) == t } else { eye::alike(read, name) }
 }
@@ -757,7 +761,10 @@ impl Worker {
                 On::At((*x as f64 / k) as i32, (*y as f64 / k) as i32)
             }
             Some(Target::Ref(r)) if is_phone(r) => On::Screen,
-            Some(Target::Ref(r)) => On::El(Box::new(self.droid_on(r)?)),
+            Some(Target::Ref(r)) => {
+                let e = self.droid_on(r)?;
+                match s.down { Some(n) => { let (x, y) = e.center(); On::At(x, y + self.me.mob.now.tall * n / 100) } None => On::El(Box::new(e)) }
+            }
             None => match s.set.as_ref().or(s.into.as_ref()) { Some(r) => On::El(Box::new(self.droid_on(r)?)), None => On::Screen },
         };
         self.droid_do(s, on)
@@ -936,7 +943,7 @@ impl Worker {
                 if self.droid_read(false).is_ok_and(|els| wants.iter().any(|(pick, low)| match pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| says(e, low)) })) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
                 }
-                if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
+                if t.elapsed() > limit { return Err(replay::LATE.into()); }
                 sleep(300);
             }
         }
@@ -992,6 +999,7 @@ mod tests {
     #[test]
     fn people_are_not_mixed_up() {
         assert!(!same_word("김민주", "김민수") && same_word("김 민수", "김민수") && same_word("아니오", "아니요") && same_word("이세하기", "이체하기"));
+        assert!(!same_word("받기", "닫기") && !same_word("선물 보기", "선물 받기") && same_word("달기", "닫기") && same_word("닫기", "닫기"));
         let e = |name: &str, y: i32| Item { photo: true, kind: "text", name: name.into(), names: vec![name.into()], at: [0, y, 100, y + 40], ..Item::default() };
         let els = |v: &[(&str, i32)]| v.iter().enumerate().map(|(i, (n, y))| (i as u32, e(n, *y))).collect::<Vec<_>>();
         let was = e("김민수", 100);

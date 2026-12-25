@@ -495,7 +495,7 @@ impl Worker {
                 if self.web_read(tab, false).is_ok_and(|v| wants.iter().any(|(pick, q)| match pick { Some(p) => p.any(&seen(&v.els)), None => v.els.iter().any(|(_, e)| e.line.to_lowercase().contains(q)) })) {
                     return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
                 }
-                if t.elapsed() > limit { return Err("기다려도 나타나지 않음".into()); }
+                if t.elapsed() > limit { return Err(replay::LATE.into()); }
                 sleep(200);
             }
         }
