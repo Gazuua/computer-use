@@ -1,6 +1,6 @@
 // 시험을 한 번에: 창을 띄우지 않는 것은 함께, 띄우는 것은 하나씩. 실패한 줄과 걸린 시간만 보인다.
 // node tools/test.mjs [이름 …]   이름을 주면 그것만 (cargo chrome droid clock sheet screen web · app photo phone term gate hand quiet front)
-//   창을 띄우거나 마우스를 쓰는 것(가운뎃점 뒤)은 5분 동안 손을 안 댔을 때만 하고, 손을 대면 바로 치웠다가 나중에 다시 한다. 3시간 안에 못 하면 미룬다(종료 코드 3).
+//   창을 띄우거나 마우스를 쓰는 것(가운뎃점 뒤)은 사용자가 Ctrl+Alt+T를 눌러야 시작한다. 도중에 손을 대면 바로 치우고, 다시 누르면 그것부터 잇는다. 3시간 안에 못 하면 미룬다(종료 코드 3).
 //   --now 기다리지 않음 (사용자가 괜찮다고 했을 때만)   --quiet 앞을 가리는 것은 하지 않음
 import { spawn } from 'node:child_process';
 import os from 'node:os';
@@ -11,27 +11,18 @@ const test = (file, ...args) => [process.execPath, [path.join(root, 'tools', `te
 const together = { chrome: test('chrome'), droid: test('droid'), clock: test('clock'), sheet: test('sheet'), screen: test('screen'), web: test('saved', 'web') };
 const alone = { app: test('saved', 'app'), photo: test('photo'), phone: test('phone'), term: test('term'), gate: test('gate'), hand: test('hand'), quiet: test('quiet'), front: test('chrome-front') };
 
-/** 사용자가 PC를 쓰는지 살핀다 */
-const AWAY = +(process.env.PC_TEST_AWAY ?? 300) * 1000, PATIENCE = +(process.env.PC_TEST_WAIT ?? 10800) * 1000;
+/** 사용자가 단축키를 눌렀는지, 돌아왔는지 */
+const PATIENCE = +(process.env.PC_TEST_WAIT ?? 10800) * 1000;
 const user = {
   start() {
     this.k = spawn('pwsh', ['-NoProfile', '-File', path.join(root, 'tools/away.ps1'), ...(process.env.PC_TEST_ANY ? ['-Any'] : [])], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
-    this.last = null; this.heard = new Set(); let rest = '';
-    this.k.stdout.on('data', (d) => { const v = (rest + d).split(/\r?\n/); rest = v.pop(); for (const l of v) { const s = l.match(/^s (\d+) (\d)/); if (s) this.last = { idle: +s[1], busy: s[2] === '1' }; else { if (l === 'back') this.back = true; for (const f of [...this.heard]) f(l); } } });
+    this.heard = new Set(); let rest = '';
+    this.k.stdout.on('data', (d) => { const v = (rest + d).split(/\r?\n/); rest = v.pop(); for (const l of v) { if (l === 'back') this.back = true; for (const f of [...this.heard]) f(l); } });
     this.k.on('close', () => { this.dead = true; for (const f of [...this.heard]) f('dead'); });
   },
   tell(t) { if (!this.dead) this.k.stdin.write(t + '\n'); },
-  hear(want, ms) { return new Promise((done) => { const f = (l) => { if (want.includes(l)) end(l); }, end = (l) => { clearTimeout(t); this.heard.delete(f); done(l); }, t = setTimeout(() => end(null), ms); this.heard.add(f); }); },
-  /** 자리를 비울 때까지. 그만 기다릴 때가 되면 false */
-  async gone(until) {
-    for (let told = false; ; ) {
-      if (this.dead) return false;
-      if (this.last && !this.last.busy && this.last.idle >= AWAY) return true;
-      if (Date.now() > until) return false;
-      if (!told && this.last) { told = true; console.log('PC를 쓰는 중이라 기다림'); }
-      await new Promise((r) => setTimeout(r, 500));
-    }
-  },
+  /** 이 가운데 하나를 들을 때까지. 늦으면 null */
+  hear(want, ms) { return new Promise((done) => { const f = (l) => { if (want.includes(l)) end(l); }, end = (l) => { clearTimeout(t); this.heard.delete(f); done(l); }, t = setTimeout(() => end(null), ms); this.heard.add(f); if (this.dead) f('dead'); }); },
 };
 const alive = new Set();
 
@@ -75,12 +66,15 @@ const fronts = async (list) => {
   if (!list.length || flags.has('--quiet')) return list.length ? list.map(([n]) => n) : [];
   if (flags.has('--now')) { for (const [n, a] of list) say(n, await run(...a)); return []; }
   user.start();
-  const until = Date.now() + PATIENCE, left = [...list];
-  while (left.length && await user.gone(until)) {
+  const first = await user.hear(['ready', 'taken', 'dead'], 20_000), until = Date.now() + PATIENCE, left = [...list];
+  if (first !== 'ready') console.log(first === 'taken' ? 'Ctrl+Alt+T를 다른 프로그램이나 다른 시험이 쓰고 있음' : '단축키를 기다릴 수 없음');
+  while (first === 'ready' && left.length) {
+    console.log(`Ctrl+Alt+T를 기다림: ${left.map(([n]) => n).join(' ')}`);
+    if (await user.hear(['go', 'dead'], until - Date.now()) !== 'go') break;
+    await new Promise((r) => setTimeout(r, 2000)); // 단축키에서 손을 뗄 때까지
     const ready = user.hear(['watching', 'blind', 'dead'], 5000);
     user.back = false; user.tell('watch');
     if (await ready !== 'watching') { console.log('사용자가 돌아오는지 볼 수 없어 하지 않음'); break; }
-    // 시험이 움직인 마우스도 입력으로 세어지므로, 돌아오지 않은 동안은 다시 기다리지 않고 잇는다
     while (left.length && !user.back && !user.dead) {
       const r = await front(left[0][1]);
       if (r) { say(left[0][0], r); left.shift(); } else console.log(`${left[0][0]}: 사용자가 돌아와 멈추고 치움`);
