@@ -576,19 +576,48 @@
     if (now > until) { for (const r of m) restless.set(r.target, now); return; }
     fresh ||= m.some((r) => !(restless.get(r.target) > until - 16_000) && (r.type === 'characterData' ? says(r.target) : [...r.addedNodes].some(says)));
   }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'disabled', 'aria-expanded'] });
-  /** 표를 칸 그대로. 합친 칸은 걸친 자리마다 채우고, 자리만 잡는 표(배치용)는 뺀다 */
+  const SEL = 'table,[role=table],[role=grid],[role=treegrid]', shown = (e) => e.checkVisibility({ visibilityProperty: true });
+  /** 바로 앞에 있는 제목 */
+  const head = (t) => {
+    for (let n = t, up = 0; n && up < 4; n = n.parentElement, up++) for (let p = n.previousElementSibling, i = 0; p && i < 4; p = p.previousElementSibling, i++) {
+      const h = p.matches('h1,h2,h3,h4,h5,h6,[role=heading]') ? p : [...p.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')].at(-1);
+      if (h && shown(h)) return textOf(h);
+    }
+    return '';
+  };
+
+  /** 상품처럼 같은 모양이 되풀이되는 목록을 「글, 주소」 두 칸으로. 메뉴처럼 글이 짧은 것은 뺀다 */
+  function cards() {
+    const alike = new Map(), lists = new Map(); // 바깥 요소 → 모양이 같은 칸 수, 목록 → 칸 → 첫 링크
+    const many = (n) => {
+      const p = n.parentElement;
+      if (!alike.has(p)) { const c = {}; for (const k of p.children) if (k.matches('a[href]') || k.querySelector('a[href]')) c[k.localName] = (c[k.localName] || 0) + 1; alike.set(p, c); }
+      return alike.get(p)[n.localName];
+    };
+    for (const a of document.querySelectorAll('a[href]')) {
+      if (!/^https?:/.test(a.href) || !shown(a) || a.closest(SEL)) continue;
+      let n = a;
+      while (n.parentElement && n.parentElement !== document.body && many(n) < 4) n = n.parentElement;
+      if (!n.parentElement || many(n) < 4) continue;
+      const box = lists.get(n.parentElement) || new Map();
+      lists.set(n.parentElement, box);
+      if (!box.has(n)) box.set(n, a);
+    }
+    const list = [];
+    for (const [box, items] of lists) {
+      const rows = [...items].slice(0, 2000).map(([n, a]) => [cut(textOf(n), 500), a.href]).filter((r) => r[0]);
+      const long = rows.map((r) => r[0].length).sort((x, y) => x - y);
+      if (rows.length < 4 || long[long.length >> 1] < 20) continue;
+      list.push({ title: cut(head(box), 80), list: true, rows: [['글', '주소'], ...rows] });
+    }
+    return list;
+  }
+
+  /** 표를 칸 그대로. 합친 칸은 걸친 자리마다 채우고, 자리만 잡는 표(배치용)는 뺀다. 목록은 뒤에 붙인다 */
   function tables() {
-    const SEL = 'table,[role=table],[role=grid],[role=treegrid]', shown = (e) => e.checkVisibility({ visibilityProperty: true });
     const say = (c) => {
       const t = textOf(c), f = t ? null : c.querySelector('input:not([type=hidden]),select,textarea');
       return cut(f && !secret(f, names(f, 'edit')) ? (/^(checkbox|radio)$/.test(f.type) ? (f.checked ? '✓' : '') : valueOf(f)) : t, 2000);
-    };
-    const head = (t) => {
-      for (let n = t, up = 0; n && up < 4; n = n.parentElement, up++) for (let p = n.previousElementSibling, i = 0; p && i < 4; p = p.previousElementSibling, i++) {
-        const h = p.matches('h1,h2,h3,h4,h5,h6,[role=heading]') ? p : [...p.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]')].at(-1);
-        if (h && shown(h)) return textOf(h);
-      }
-      return '';
     };
     const list = [];
     for (const t of document.querySelectorAll(SEL)) {
@@ -612,7 +641,7 @@
       if (rows.length < 2 || kept.length < 2) continue;
       list.push({ title: cut(tidy(t.caption?.textContent || t.getAttribute('aria-label') || '') || byIds(t, 'aria-labelledby') || head(t), 80), rows });
     }
-    return { list };
+    return { list: [...list, ...cards()] };
   }
 
   /** 화면이 움직인 횟수, 멎은 지 얼마나 됐는지, 누른 뒤 새 글이 왔는지, 뒤에 있는지, 막 열려서 아직 비어 있는지 */

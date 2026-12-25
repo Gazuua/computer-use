@@ -5,11 +5,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { sleep, start } from './chrome.mjs';
 
-// 크롬 두 벌로 나눠 함께 돌린다
+// 크롬 세 벌로 나눠 함께 돌린다
 const part = process.argv[2];
 if (!part) {
   const run = (n) => new Promise((done) => { const p = spawn(process.execPath, [import.meta.filename, n]); let t = ''; p.stdout.on('data', (d) => (t += d)); p.stderr.on('data', (d) => (t += d)); p.on('close', (code) => done({ t, code })); });
-  const got = await Promise.all(['1', '2'].map(run));
+  const got = await Promise.all(['1', '2', '3'].map(run));
   console.log(got.map((g) => g.t.trim()).join('\n'));
   process.exit(got.some((g) => g.code) ? 1 : 0);
 }
@@ -17,6 +17,13 @@ let bad = 0;
 const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(ok ? 'OK  ' : 'FAIL', name, ok ? '' : `\n${extra}`); };
 const html = (title, body) => `<!doctype html><meta charset=utf-8><title>${title}</title><body style="font-family:sans-serif">${body}`;
 const card = (i) => `<li><a href="/item?n=${i}" target="_blank"><img src="/x.png" alt="" width=40 height=40><div>상품 ${i}</div><del>9,900원</del> <strong><em>${i},500</em><i>원</i></strong><span hidden>숨은 글</span></a></li>`;
+const WARES = {
+  1: ['가 물티슈, 100매, 10개', '<del>12,000원</del> 45% <b>6,600원</b> (1매당 7원)'], 2: ['나 물티슈, 100매, 1개', '<b>2,100원</b> (1매당 21원)'], 3: ['다 물티슈 100매, 10개', '<i>쿠폰할인 · 2일 남음</i> <del>8,150원</del> 20% <b>6,520원</b> (1매당 7원)'],
+  4: ['라 물티슈, 1개', '<b>1,700원</b>'], 5: ['마 물티슈, 100매, 10개', '<b>100원</b> (1매당 1원) 일시품절'], 6: ['바 물티슈, 80매, 5개', '<b>7,200원</b> (10매당 180원)'],
+  7: ['사 물티슈, 150매, 6개', '<b>6,480원</b> (1매당 7원) 배송비 2,700원'], 8: ['알코올 75% 물티슈, 50매, 2개', '<b>5,000원</b> (1매당 50원)'], 9: ['자 물티슈, 100매, 3개', '<b>9,000원</b> (1매당 30원)'],
+  11: ['가 생수 무라벨, 12개, 2L', '<b>5,610원</b> (100ml당 23원)'], 12: ['나 생수, 500ml, 20개', '<b>4,000원</b> (100ml당 40원)'], 13: ['다 생수 2L 6개', '<b>840원</b> (100ml당 7원) 배송비 4,800원'], 14: ['라 생수, 1.5L, 8개', '<b>3,000원</b> (100ml당 25원)'],
+};
+const ware = (i) => { const [name, price] = WARES[i] || [`추천 물티슈 ${i}, 100매, 10개`, '<b>1,000원</b> (1매당 1원)']; return `<li><a href="/vp/products/${i}?itemId=${i}0&vendorItemId=${i}00&rank=${i}" target="_blank"><img src="/x.png" alt="${name}" width=40 height=40><div>${name}</div><div>${price}</div><div>내일(토) 도착</div><span aria-label="4.5" class="Rating_x"><i></i></span> <span>(1,234)</span></a></li>`; };
 const pages = {
   '/table': html('거래내역', `<table><tr><td><h2>12월 거래</h2>
     <table><thead><tr><th rowspan=2>날짜</th><th colspan=2>금액</th></tr><tr><th>출금</th><th>입금</th></tr></thead>
@@ -71,6 +78,9 @@ customElements.define('my-box',class extends HTMLElement{connectedCallback(){con
   '/modal': html('덮인 가게', `<button onclick="document.title='뚫림'">뒤 단추</button><div id=m style="position:fixed;inset:0;background:#fff9"><p>쿠폰 받으세요</p><button onclick="m.remove()">팝업 닫기</button></div>`),
   '/item': (u) => html(`상품 ${u.searchParams.get('n')}`, `<h1>상품 ${u.searchParams.get('n')}</h1><button>장바구니 담기</button>`),
   '/search': (u) => html('검색 결과', `<h2>'${u.searchParams.get('q')}' 검색 결과</h2><ul>${Array.from({ length: 400 }, (_, i) => card(i + 1)).join('')}</ul>`),
+  // 1쪽과 2쪽에 같은 상품(3번)이 있고, 추천 띠의 상품(99번)이 가장 싸다
+  '/np/search': (u) => html('쿠팡 흉내', `<ul><li><a href="/">홈</a><li><a href="/">찜</a><li><a href="/">내 쇼핑</a><li><a href="/">장바구니</a></ul><h2>'${u.searchParams.get('q')}' 검색결과</h2>
+    <ul>${(u.searchParams.get('q') === '생수' ? [11, 12, 13, 14] : u.searchParams.get('page') === '1' ? [1, 2, 3, 4, 5] : [3, 6, 7, 8, 9]).map((i) => ware(i)).join('')}</ul><h2>함께 본 상품</h2><ul>${(u.searchParams.get('q') === '생수' ? [] : [99, 98, 97, 96]).map((i) => ware(i)).join('')}</ul>`),
   '/pop': html('창 여는 가게', `<button onclick="setTimeout(()=>window.open('/item?n=77'),50)">상품 창</button>`),
   '/shop/cart': html('장바구니', `<button onclick="this.nextSibling.textContent=' 주문서로'">총 1개 상품 구매하기</button><i></i><button onclick="this.nextSibling.textContent=' 결제됨'">바로 결제하기</button><i></i>`),
   '/spa': html('바뀌는 가게', `<p id=clock>시계 0</p><div id=box>처음 글</div>
@@ -94,7 +104,22 @@ let r, o = '';
 const ref = (t, all = o) => all.split('\n').find((l) => l.includes(t))?.split(' ')[0];
 try {
   check('확장 연결', (await pc('status')).out.includes('크롬 연결됨'), (await pc('status')).out);
-  if (part === '1') {
+  if (part === '3') {
+  // 되풀이되는 목록과 그 위에 얹은 명령
+  r = await act({ open: `${URL0}/np/search?q=물티슈&page=1` });
+  r = await pc('table', r.out.match(/\bt\d+/)[0]);
+  check('되풀이되는 목록도 표로, 메뉴는 뺌', r.out.includes("1. '물티슈' 검색결과: 목록 6줄 2칸 | 가 물티슈") && r.out.includes('2. 함께 본 상품: 목록 5줄 2칸') && !r.out.includes('3.'), r.out);
+  r = await pc('쿠팡', '물티슈', '--pages', '2', '--top', '4', '--site', URL0);
+  check('쿠팡: 추천 · 품절 · 겹친 것을 빼고 배송비까지 넣은 단가 순서로', r.code === 0 && r.out.split(/\r?\n/).filter((l) => !l.startsWith('   ')).join('\n') === ['물티슈: 2쪽에서 8개, 1매당 싼 순서 (단위가 다른 1개는 뺌)', '1. 6.5원 | 6,520원 | 다 물티슈 100매, 10개 | ★4.5 (1,234) | 내일(토) 도착', '2. 6.6원 | 6,600원 | 가 물티슈, 100매, 10개 | ★4.5 (1,234) | 내일(토) 도착', '3. 10.2원 | 6,480원 + 배송비 2,700원 | 사 물티슈, 150매, 6개 | ★4.5 (1,234) | 내일(토) 도착', '4. 18.0원 | 7,200원 | 바 물티슈, 80매, 5개 | ★4.5 (1,234) | 내일(토) 도착'].join('\n') && r.out.includes(`${URL0.replace('http:', 'https:')}/vp/products/3?itemId=30&vendorItemId=300`), r.out);
+  r = await pc('쿠팡', '생수', '--pages', '1', '--site', URL0);
+  check('쿠팡: 용량으로 나눈 단가', r.out.startsWith('생수: 1쪽에서 4개, 100ml당 싼 순서') && r.out.includes('1. 23.4원 | 5,610원 |') && r.out.includes('2. 25.0원') && r.out.includes('3. 40.0원') && r.out.includes('4. 47.0원 | 840원 + 배송비 4,800원'), r.out);
+  check('쿠팡: 연 탭을 닫음', (await pc('look')).out.split('쿠팡 흉내').length === 2, (await pc('look')).out);
+  r = await pc('쿠팡', '물티슈', '--pages', '1', '--top', '2', '--sheet', '물티슈', '--site', URL0);
+  const kept = (await pc('sheet', '물티슈')).out;
+  check('쿠팡: 결과 표에 넣기', r.out.includes('물티슈: 이제 2줄') && !r.out.includes('/vp/') && kept.includes('상품 | 가격 | 1매당 | 평점 | 리뷰 | 링크') && kept.includes('다 물티슈 100매, 10개 | 6520 | 6.5 | 4.5 | 1234 | https://'), `${r.out}\n${kept}`);
+  r = await pc('쿠팡', '물티슈', '--pages', '1', '--site', `${URL0}/slow?`);
+  check('쿠팡: 못 찾으면 알림', r.code !== 0 && r.out.includes('상품을 못 찾음'), JSON.stringify(r));
+  } else if (part === '1') {
   r = await act({ open: `${URL0}/` });
   const tab = r.out.match(/\bt\d+/)?.[0];
   check('주소 열기', r.code === 0 && r.out.includes('가짜 가게'), r.out);

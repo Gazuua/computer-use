@@ -97,7 +97,8 @@ pc look 메모장 --find 저장           창 하나를 읽고 좁히기
 pc do '[{"click":"e12"},{"type":"안녕","into":"e3"}]'
 pc shot 메모장 a.png                 창 찍기
 pc hand t3 "로그인"                  직접 할 일을 폰으로 넘기기
-pc table t3 거래.xlsx                웹 표를 엑셀로
+pc table t3 거래.xlsx                웹 표를 엑셀로. 상품 같은 목록은 글과 주소로
+pc 쿠팡 물티슈                       단가가 싼 순서로 (--sheet 이름: 「결과」 표에 넣기)
 pc do '[{"open":"유튜브","in":"phone"}]'    폰에서 앱 열기
 ```
 
@@ -156,6 +157,8 @@ from _pc import look, do, tables
 
 print(look())
 ```
+
+`tables("t3")`은 웹의 표와 되풀이되는 목록(글과 주소)을 돌려주고, `sheet(이름, 칸, 줄)`은 「결과」 표에 넣습니다. 둘을 이어 쓴 예가 `commands/쿠팡.py`입니다.
 
 추가 기능은 관리자 권한을 떼고 따로 돌고, 승인이 필요한 동작은 똑같이 멈춥니다. 물어볼 버튼과 정지 키는 `engine/policy.toml`에서 바꿉니다.
 

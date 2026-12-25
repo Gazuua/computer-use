@@ -10,7 +10,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function start({ headless = true, tag = 'test', policy = 'stop_on_mouse = false\nask_window = false\n' } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-chrome-')), HOST = `io.github.gazuua.pc_${tag}`;
   // 추가 기능은 사본으로 시험한다
-  const env = { ...process.env, PC_PIPE: `\\\\.\\pipe\\pc-engine-chrome-${tag}`, PC_COMMANDS: path.join(tmp, 'commands'), PC_SAVED: path.join(tmp, 'saved') };
+  const env = { ...process.env, PC_PIPE: `\\\\.\\pipe\\pc-engine-chrome-${tag}`, PC_COMMANDS: path.join(tmp, 'commands'), PC_SAVED: path.join(tmp, 'saved'), PC_EXE: path.join(bin, 'pc.exe') };
   fs.cpSync(path.join(root, 'commands'), env.PC_COMMANDS, { recursive: true });
   const reg = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST}`, kids = [];
 

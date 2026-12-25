@@ -1,6 +1,7 @@
 """웹 표를 엑셀로 저장: pc table <탭> [파일.xlsx | 파일.csv] [--n 표번호] [--force]
 
 파일을 안 적으면 어떤 표가 있는지만 보여 준다. 표가 여럿이면 시트 하나에 표 하나.
+상품처럼 되풀이되는 목록은 「글, 주소」 두 칸으로 담는다. 표가 있는 페이지에서는 번호로 골라야 담긴다.
 """
 import argparse
 import csv
@@ -83,12 +84,15 @@ def main():
     if not found:
         sys.exit("표가 없음")
     picked = [f for f in found if a.n in (None, f[0])]
+    if a.file and a.n is None:
+        picked = [f for f in found if not f[1].get("list")] or found
     if not picked:
         sys.exit(f"{a.n}번 표가 없음. 표는 {len(found)}개")
     if not a.file:
         for i, t in picked:
             r = t["rows"]
-            print(f"{i}. {t['title'] or '(제목 없음)'}: {len(r)}줄 {len(r[0])}칸 | " + " · ".join(c[:20] for c in r[0][:8]))
+            first = r[1][:1] if t.get("list") else r[0][:8]
+            print(f"{i}. {t['title'] or '(제목 없음)'}: {'목록 ' if t.get('list') else ''}{len(r)}줄 {len(r[0])}칸 | " + " · ".join(c[:20] for c in first))
         return
     path = os.path.abspath(a.file)
     if os.path.exists(path) and not a.force:

@@ -10,6 +10,7 @@
 import io
 import json
 import os
+import subprocess
 import time
 
 PIPE = os.environ.get("PC_PIPE", r"\\.\pipe\pc-engine")
@@ -58,5 +59,17 @@ def shot(target):
 
 
 def tables(target):
-    """크롬 탭의 표. [{"title": 제목, "rows": [[칸, …], …]}, …]"""
+    """크롬 탭의 표. [{"title": 제목, "rows": [[칸, …], …]}, …]
+
+    상품처럼 되풀이되는 목록은 표 뒤에 "list": True로 붙고, 줄은 [글, 주소]다.
+    """
     return json.loads(ask("table", target=target))
+
+
+def sheet(name, cols, rows):
+    """폰 승인 앱의 「결과」 표에 더한다"""
+    exe = os.environ.get("PC_EXE") or os.path.join(os.environ["ProgramFiles"], "pc-engine", "pc.exe")
+    r = subprocess.run([exe, "sheet", name, "-"], input=json.dumps({"cols": cols, "rows": rows}, ensure_ascii=False).encode(), capture_output=True)
+    if r.returncode:
+        raise PcError(r.stderr.decode(errors="replace").strip() or "표에 넣지 못함")
+    return r.stdout.decode(errors="replace").strip()
