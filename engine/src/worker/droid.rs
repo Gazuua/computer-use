@@ -763,12 +763,15 @@ impl Worker {
             Some(Target::Ref(r)) if is_phone(r) => On::Screen,
             Some(Target::Ref(r)) => {
                 let e = self.droid_on(r)?;
-                match s.down { Some(n) => { let (x, y) = e.center(); On::At(x, y + self.me.mob.now.tall * n / 100) } None => On::El(Box::new(e)) }
+                match s.off { Some(p) => { let (x, y) = self.droid_away(e.center(), p); On::At(x, y) } None => On::El(Box::new(e)) }
             }
             None => match s.set.as_ref().or(s.into.as_ref()) { Some(r) => On::El(Box::new(self.droid_on(r)?)), None => On::Screen },
         };
         self.droid_do(s, on)
     }
+
+    /// 화면 크기의 [가로 %, 세로 %]만큼 떨어진 자리.
+    fn droid_away(&self, (x, y): (i32, i32), [r, d]: [i32; 2]) -> (i32, i32) { (x + self.me.mob.now.wide * r / 100, y + self.me.mob.now.tall * d / 100) }
 
     /// 그것을 누르기 전에. 끌기도 제자리에서 하면 누르는 것이고, 길게 눌러 결제하는 단추도 있다.
     fn droid_gate(&mut self, e: &Item) -> R<()> {
@@ -873,9 +876,10 @@ impl Worker {
         if s.hover.is_some() { return Err("폰에는 올려 두기가 없음".into()); }
         if s.drag.is_some() {
             let to = match &s.to {
+                None if s.by.is_some() => self.droid_away(spot, s.by.unwrap_or_default()),
                 Some(Target::At([x, y])) if self.me.mob.scale > 0.0 => ((*x as f64 / self.me.mob.scale) as i32, (*y as f64 / self.me.mob.scale) as i32),
                 Some(Target::Ref(r)) => self.droid_on(r)?.center(),
-                _ => return Err("drag에는 to가 필요함".into()),
+                _ => return Err("drag에는 to나 by가 필요함".into()),
             };
             self.touch(&[spot, to], 400, 1, if s.mouse { HOLD } else { 0 })?;
             return Ok("끌어 놓음".into());

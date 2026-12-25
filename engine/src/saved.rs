@@ -25,6 +25,9 @@ const PLACES: [&str; 21] = [
 /// 줄을 여럿 적을 수 있는 것
 const MANY: [&str; 8] = ["unless", "wait_for", "if", "beside", "except", "on", "clear", "until"];
 
+/// 글에서 떨어진 자리. 글이 보일 때만 하는 것이라 좌표여도 된다
+const AWAY: [&str; 2] = ["off", "by"];
+
 /// 단계에 적을 수 있는 이름 모두.
 pub fn step_words() -> Vec<String> {
     let e = serde_json::from_str::<crate::proto::Step>(r#"{"?":1}"#).err().map(|e| e.to_string()).unwrap_or_default();
@@ -140,7 +143,7 @@ impl Saved {
             }
             for (k, v) in all_steps(std::slice::from_ref(m)).iter().flatten().filter(|(k, _)| *k != "repeat") {
                 let place = PLACES.contains(&k.as_str());
-                if v.is_array() && !MANY.contains(&k.as_str()) { return err(format!("{k}: 좌표는 다음에 맞지 않음. look에 보이는 줄로 적으세요")); }
+                if v.is_array() && !MANY.contains(&k.as_str()) && !AWAY.contains(&k.as_str()) { return err(format!("{k}: 좌표는 다음에 맞지 않음. look에 보이는 줄로 적으세요")); }
                 for s in words(v) {
                     if place && is_number(s) { return err(format!("{k}: 번호 {s}는 다음에 달라짐. look에 보이는 줄로 적으세요 (예: button \"전송\")")); }
                     for h in holes(s) { if self.args.iter().any(|a| a == h) { used.push(h.into()) } else { return err(format!("args에 없는 {{{h}}}")); } }
@@ -238,7 +241,7 @@ mod tests {
     /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
     #[test]
     fn every_step_word_is_sorted() {
-        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as", "down", "else"];
+        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else"];
         let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
         let mut all = step_words();
         v.sort();
@@ -278,6 +281,7 @@ mod tests {
         assert_eq!(v[0].until.as_ref().unwrap().all(), [r#"text "별\*님""#, r#"text "끝""#]);
         assert_eq!(v[0].repeat.as_ref().unwrap()[1].click, Some(crate::proto::Target::Ref(r#"item "별\*""#.into())));
         assert_eq!(s.places(), ["phone"]);
+        assert!(made(&[], r#"[{"repeat":[{"drag":"text \"상자\"","off":[60,14],"by":[-60,0],"in":"phone"}],"max":3}]"#).check().is_ok());
         for (steps, why) in [
             (r#"[{"repeat":[{"click":"p12"}]}]"#, "번호 p12"),
             (r#"[{"repeat":[{"click":[1,2],"in":"phone"}]}]"#, "좌표"),

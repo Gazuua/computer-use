@@ -434,10 +434,10 @@ try {
     if (j.op === 'touch') { hits2.push(j.path); return null; }
   };
   await pc('look', 'phone'); await sleep(400);
-  o = await did({ click: 'button "상자 고르기"', down: 40 });
-  check('글에서 떨어진 자리를 누름', JSON.stringify(hits2) === '[[[500,945]]]', JSON.stringify(hits2) + o);
+  o = await did({ click: 'button "상자 고르기"', off: [10, 40] }, { drag: 'button "상자 고르기"', off: [30, 40], by: [-60, 0] });
+  check('글에서 떨어진 자리를 누르고 끎', JSON.stringify(hits2) === '[[[600,945]],[[800,945],[200,945]]]', JSON.stringify(hits2) + o);
   o = await did({ wait_for: 'text "빨간 상자"', wait: 100, else: '빨간 상자가 없어 열지 않음' }, { click: 'button "상자 고르기"' });
-  check('안 나타나면 정해 둔 말로 멈춤', o.includes('1 wait_for 실패: 빨간 상자가 없어 열지 않음') && hits2.length === 1, o);
+  check('안 나타나면 정해 둔 말로 멈춤', o.includes('1 wait_for 실패: 빨간 상자가 없어 열지 않음') && hits2.length === 2, o);
   world.tour = null;
 
   // 있을 때만, 이것이 보일 때까지

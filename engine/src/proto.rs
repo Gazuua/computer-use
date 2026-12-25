@@ -134,8 +134,10 @@ pub struct Step {
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub new: bool,
     /// 글자가 안 읽히는 화면에서 그 자리의 모양에 붙일 이름. 다음부터 그 이름으로 보인다
     #[serde(skip_serializing_if = "Option::is_none")] pub r#as: Option<String>,
-    /// click과 함께: 그 글에서 화면 높이의 몇 % 아래를 누른다. 음수면 위. 글자가 없는 것을 누를 때
-    #[serde(skip_serializing_if = "Option::is_none")] pub down: Option<i32>,
+    /// click이나 drag와 함께: 그 글에서 화면의 [가로 %, 세로 %]만큼 떨어진 자리. 글자가 없는 것을 누를 때
+    #[serde(skip_serializing_if = "Option::is_none")] pub off: Option<[i32; 2]>,
+    /// drag와 함께, to 대신: 시작한 자리에서 화면의 [가로 %, 세로 %]만큼 끈다
+    #[serde(skip_serializing_if = "Option::is_none")] pub by: Option<[i32; 2]>,
     /// wait_for와 함께: 끝내 안 나타나면 이 말로 멈춘다
     #[serde(skip_serializing_if = "Option::is_none")] pub r#else: Option<String>,
 }
@@ -166,7 +168,9 @@ impl Step {
     /// 할 수 있는 단계인지. 할 수 있으면 그 동작.
     pub fn verb(&self) -> Result<&'static str, String> {
         let v = match self.verbs()[..] { [v] => v, [] => return Err("할 일이 없는 단계".into()), _ => return Err("한 단계에는 동작 하나만".into()) };
-        if self.down.is_some_and(|n| !(-100..=100).contains(&n) || !matches!(self.click, Some(Target::Ref(_)))) { return Err("down은 글을 가리키는 click에 -100부터 100까지".into()); }
+        let far = |p: &Option<[i32; 2]>| p.is_some_and(|p| p.iter().any(|n| !(-100..=100).contains(n)));
+        if far(&self.off) || self.off.is_some() && !matches!(self.click.as_ref().or(self.drag.as_ref()), Some(Target::Ref(_))) { return Err("off는 글을 가리키는 click이나 drag에 [가로 %, 세로 %]. -100부터 100까지".into()); }
+        if far(&self.by) || self.by.is_some() && (self.drag.is_none() || self.to.is_some()) { return Err("by는 drag에 to 대신 [가로 %, 세로 %]. -100부터 100까지".into()); }
         if self.r#else.is_some() && self.wait_for.is_none() { return Err("else는 wait_for와 함께 씀".into()); }
         let Some(inner) = &self.repeat else {
             let only = self.each.is_some() || self.max.is_some() || [&self.beside, &self.except, &self.on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
@@ -224,8 +228,10 @@ mod tests {
             (r#"{"repeat":[{"wait":1},{"text":"a"}]}"#, "2번째: 할 일이"),
             (r#"{"repeat":[]}"#, "단계가 없음"),
             (r#"{"repeat":[{"wait":1}],"max":99}"#, "max는"),
-            (r#"{"click":[1,2],"down":5}"#, "down은"),
-            (r#"{"click":"text \"a\"","down":101}"#, "down은"),
+            (r#"{"click":[1,2],"off":[0,5]}"#, "off는"),
+            (r#"{"click":"text \"a\"","off":[0,101]}"#, "off는"),
+            (r#"{"drag":"text \"a\"","to":"text \"b\"","by":[5,0]}"#, "by는"),
+            (r#"{"click":"text \"a\"","by":[5,0]}"#, "by는"),
             (r#"{"wait":5,"else":"a"}"#, "else는"),
             (r#"{"repeat":[{"wait":1}],"except":"text \"a\""}"#, "each와 함께"),
         ] { let e = ok(s).unwrap_err(); assert!(e.contains(why), "{s}: {e}"); }

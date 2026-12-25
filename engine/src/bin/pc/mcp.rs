@@ -44,7 +44,8 @@ fn tools() -> Value {
             "if": many("이 줄이 보일 때만 한다. 여럿이면 하나라도"),
             "wait_for": many("이 글이 나타날 때까지. 여럿이면 하나라도. wait로 최대 시간(ms)"),
             "else": text("wait_for가 끝내 안 나타나면 이 말로 멈춘다"),
-            "down": { "type": "integer", "description": "폰만. click의 글에서 화면 높이의 몇 % 아래를 누른다. 음수면 위. 글자가 없는 것을 저장한 명령에서 누를 때" },
+            "off": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "폰만. click이나 drag의 글에서 화면의 [가로 %, 세로 %]만큼 떨어진 자리. 글자가 없는 것을 저장한 명령에서 다룰 때" },
+            "by": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "폰만. drag에 to 대신: 시작한 자리에서 화면의 [가로 %, 세로 %]만큼 끈다" },
             "repeat": { "type": "array", "items": { "type": "object" }, "description": "이 단계들을 되풀이한다. 아래 값들은 repeat와 함께만 쓴다" },
             "until": many("이 줄이 보이면 끝. 한 바퀴마다 wait(ms, 기본 3000)까지 기다려 본다"),
             "each": text("폰만. 바퀴마다 이 줄(text \"*원\")에 맞는 것을 하나씩 누르고 repeat의 단계를 한 다음 목록으로 돌아온다. 안 보이면 아래로 밀고 더 없으면 끝. on이 꼭 필요함"),
@@ -244,7 +245,7 @@ mod tests {
         let t = tools();
         let steps = &t.as_array().unwrap().iter().find(|t| t["name"] == "do").unwrap()["inputSchema"]["properties"]["steps"]["items"]["properties"];
         for (k, v) in steps.as_object().unwrap() {
-            let x = match v["type"].as_str() { Some("integer") => json!(1), Some("boolean") => json!(true), Some("array") => json!([]), _ => json!("e1") };
+            let x = match v["type"].as_str() { Some("integer") => json!(1), Some("boolean") => json!(true), Some("array") if v["items"]["type"] == "integer" => json!([1, 1]), Some("array") => json!([]), _ => json!("e1") };
             assert!(serde_json::from_value::<pc_engine::proto::Step>(json!({ k: x })).is_ok(), "{k}");
         }
         let (mut told, mut all) = (steps.as_object().unwrap().keys().cloned().collect::<Vec<_>>(), pc_engine::saved::step_words());

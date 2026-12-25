@@ -596,7 +596,7 @@ impl Worker {
     fn step(&mut self, s: &Step) -> R<String> {
         if s.repeat.is_some() { return self.repeat(s); }
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
-        if s.down.is_some() { return Err("down은 아직 폰에서만 됨".into()); }
+        if s.off.is_some() || s.by.is_some() { return Err("off와 by는 아직 폰에서만 됨".into()); }
         if s.r#as.is_some() && match &s.r#in { Some(t) => self.tab_spec(t)?, None => self.me.web.cur }.is_some() { return Err(photo::NO_AS.into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {
