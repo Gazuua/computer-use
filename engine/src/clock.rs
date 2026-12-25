@@ -25,6 +25,8 @@ const TRIES: u32 = 2;
 const FRESH: u32 = 600;
 /// 승인한 직후(초)에는 어느 앱이 앞에 있어도 홈으로 나가 시작한다
 const JUST: u32 = 30;
+/// 막힌 화면을 두는 날수
+const KEPT: u64 = 7;
 /// 거절했을 때 결과에 적는 글
 const NO: &str = "거절함";
 /// 승인하느라 앞에 와 있는 앱
@@ -274,6 +276,7 @@ impl Clock {
                 if !t.left.is_empty() { t.bad.push(format!("안 한 것 {}", t.left.join(" · "))); }
                 return true;
             }
+            self.keep(&name, t.tried + 1, &e);
             t.tried += 1;
             t.after = Instant::now() + self.unit * 600;
             if t.tried >= TRIES {
@@ -284,6 +287,22 @@ impl Clock {
             return t.left.is_empty();
         }
         true
+    }
+
+    /// 막힌 순간의 화면과 글을 이 PC에만 며칠 둔다. 끝나면 앱을 닫아 무엇에 막혔는지 볼 수 없다. 사용자가 보던 앱이면 찍지 않는다.
+    fn keep(&self, name: &str, nth: u32, text: &str) {
+        let dir = saved::dir().join("_stuck");
+        if std::fs::create_dir_all(&dir).is_err() { return; }
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > Duration::from_secs(KEPT * 24 * 3600)));
+            if old { let _ = std::fs::remove_file(f.path()); }
+        }
+        let file = |end: &str| dir.join(format!("{}_{name}_{nth}.{end}", now().replace(':', "").replace(' ', "_")));
+        let _ = saved::write(&file("txt"), text.as_bytes());
+        let ours = |v: serde_json::Value| v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == self.droid.opened());
+        if !load(name).is_ok_and(|s| s.places().iter().any(|p| p == "phone")) || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| ours(v)) { return; }
+        let (r, jpg) = self.lanes.handle(WHO, Request::Shot { window: "phone".into(), max: None });
+        if r.ok && !jpg.is_empty() { let _ = saved::write(&file("jpg"), &jpg); }
     }
 
     /// 끝나면 이번에 새로 뜬 앱을 닫고 홈으로. 승인을 기다리거나, 그사이 사용자가 다른 앱으로 갔으면 그대로 둔다. 돌려주는 것은 못 닫은 까닭.

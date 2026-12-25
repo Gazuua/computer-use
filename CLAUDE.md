@@ -13,6 +13,7 @@
 
 ## 만들기 · 시험
 - `cd engine && cargo build --release`, 이어서 `node tools/test.mjs`. clippy와 모든 시험을 돌리고 실패한 줄만 보인다. 이름을 주면 그것만: `node tools/test.mjs cargo droid`.
-- 창을 앞에 띄우는 것(app, photo, phone, term, gate, hand, quiet, front)은 하나씩 돈다. gate · hand · quiet · front · photo는 진짜 마우스를 쓴다.
+- 창을 앞에 띄우는 것(app, photo, phone, term, gate, hand, quiet, front)은 하나씩 돈다. gate · hand · quiet · front · photo는 진짜 마우스를 쓴다. 이것들은 사용자가 5분 동안 손을 안 댔을 때만 돌고, 손을 대면 비킨다. 길게 기다리니 뒤에서 돌린다. 바로 할 것만 하려면 `--quiet`. `--now`(기다리지 않음)는 사용자가 괜찮다고 했을 때만.
+- 「미룸」(종료 코드 3)은 통과가 아니다. 무엇을 못 돌렸는지 사용자에게 말한다.
 - 설치: `engine\target\release\pc-engine.exe --install` (관리자). 시험이 도는 중에는 하지 않는다. 확장을 고쳤으면 `pc reload`.
 - 폰 앱: `node tools/apk.mjs`(승인), `node tools/apk.mjs ctl`(폰 조작). Gradle 데몬을 남기지 않고 SDK에 새로 설치하지 않는다.

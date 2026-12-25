@@ -48,6 +48,7 @@ const world = {
     if (this.paused) throw new Error('사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함');
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
     if (j.op === 'open') { this.opened.push(j.what); this.front(j.what, 'com.shop.test'); if (this.leave) setTimeout(() => { this.front('게임', 'com.game.test'); }, 150); return { pkg: 'com.shop.test', app: '가게' }; }
+    if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5 }, blob: Buffer.from('사진') };
     if (j.op === 'tree') return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: this.view >= 0 ? this.cards() : this.nodes() };
     if (j.op === 'touch' && this.view >= 0) {
       const [[x, y], [x2, y2]] = j.path;
@@ -135,8 +136,11 @@ try {
 
   // 안 되면 나중에 한 번 더
   world.clear(); world.broken = 1;
+  const old = path.join(saved, '_stuck/2020-01-01_0800_하나.txt'); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.writeFileSync(old, ''); fs.utimesSync(old, 1, 1);
   plan('다시', { run: ['하나', '둘'] });
   await until(() => world.homes === 1);
+  const left = fs.readdirSync(path.dirname(old)).sort(), kept = (end) => { const f = left.find((n) => n.endsWith(end)); return f ? fs.readFileSync(path.join(path.dirname(old), f), 'utf8') : ''; };
+  check('막힌 화면과 글을 남기고 오래된 것은 지움', left.length === 2 && left.every((n) => /^\d{4}-\d\d-\d\d_\d{4}_하나_1\.(jpg|txt)$/.test(n)) && kept('.jpg') === '사진' && kept('.txt').includes('2 click 실패'), [left, kept('.txt')]);
   await sleep(300);
   check('안 되면 홈으로 가서 기다림', world.opened.join() === '가게' && !ran()['다시'], world.opened);
   n = await news('다시');
@@ -154,11 +158,13 @@ try {
   delete world.glued;
 
   // 사용자가 폰을 쓰기 시작하면
-  world.clear(); world.leave = true; world.broken = 9;
+  world.clear(); world.leave = true; world.broken = 9; fs.rmSync(path.dirname(old), { recursive: true });
   plan('비킴', { run: ['하나'] });
   await until(() => world.pkg === 'com.game.test');
   await sleep(1500);
   check('사용자가 다른 앱으로 가면 홈으로 보내지도 앱을 닫지도 않음', world.homes === 0 && world.apps[0] === '게임' && world.apps.includes('가게') && world.pkg === 'com.game.test' && world.pressed.length === 0, [world.homes, world.pkg]);
+  const seen = fs.readdirSync(path.dirname(old));
+  check('그때는 까닭만 적고 화면은 찍지 않음', seen.length > 0 && seen.every((n) => n.endsWith('.txt')), seen);
 
   world.clear(); world.paused = true;
   plan('멈춤', { run: ['하나'] });
