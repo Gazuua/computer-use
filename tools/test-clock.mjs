@@ -31,7 +31,7 @@ const news = (name) => until(async () => (await board()).recent?.find((r) => r.w
 const HOME = 'com.sec.android.app.launcher';
 const world = {
   apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
-  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false,
+  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0,
   cards() {
     const card = (n, x) => ({ i: 100 + this.apps.indexOf(n), p: 0, c: 'FrameLayout', d: n, b: [x, 400, x + 600, 1500], f: 'ci' }), far = { i: 90, p: 0, c: 'FrameLayout', v: 'taskView', b: [0, 500, 60, 1400], f: 'ci' };
     const at = (k) => this.apps[this.view + k];
@@ -61,7 +61,7 @@ const world = {
     if (j.op === 'act' || j.op === 'touch') { this.pressed.push(j.node ?? j.path); this.apps.splice(1, 0, '딸려 온 앱'); return null; }
     if (j.op === 'key' && j.key === 'recents' && this.view >= 0) { this.front(this.apps[0], 'com.shop.test'); return null; } // 두 번 누르면 앞의 앱으로
     if (j.op === 'key' && j.key === 'recents') { this.view = this.apps.length ? 0 : -1; return null; }
-    if (j.op === 'key' && j.key === 'back') { this.view = -1; return null; }
+    if (j.op === 'key' && j.key === 'back') { if (this.deaf-- <= 0) this.view = -1; return null; }
     if (j.op === 'key' && j.key === 'home') { this.homes++; this.pkg = HOME; this.view = -1; this.broken--; return null; }
     return null;
   },
@@ -239,6 +239,10 @@ try {
   check('폰을 통째로 닫지는 않음', (await go({ close: 'phone' })).out.includes('이름을 적으세요') && world.apps.length === 2);
   r = await go({ open: '가게', in: 'phone' }, { click: 'button "받기"' }, { close: 'phone', new: true });
   check('한 번에 한 것도 새로 뜬 것만 닫음', r.code === 0 && world.apps.join() === '메모,메시지' && r.out.includes('딸려 온 앱'), [r.out, world.apps]);
+  world.front('가게', 'com.shop.test'); world.pressed = []; world.deaf = 1; await pc('look', 'phone');
+  r = await go({ click: 'button "받기"', in: 'phone' }, { close: 'phone', new: true });
+  check('앱을 센 뒤 첫 「뒤로」가 듣지 않아도 하던 앱으로 돌아와 이어서 함', r.code === 0 && world.pressed[0] === 2 && world.apps.join() === '가게,메모,메시지', [r.out, world.pressed, world.apps]);
+  world.deaf = 0;
   await go({ open: '가게', in: 'phone' });
   r = await go({ key: 'recents', in: 'phone' }, { click: 'button "모두 닫기"' });
   check('우리가 넘긴 화면에서는 이어서 누름', r.code === 0 && world.pressed.includes(91), r.out);

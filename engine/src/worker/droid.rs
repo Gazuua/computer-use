@@ -44,7 +44,7 @@ impl Item {
 }
 
 #[derive(Default)]
-struct Screen {
+pub(super) struct Screen {
     app: String,
     pkg: String,
     title: String,
@@ -355,6 +355,7 @@ impl Worker {
 
     // 최근 앱 화면을 다루는 쪽(tidy.rs)이 쓴다
     pub(super) fn droid_calm_look(&mut self) -> R<()> { self.droid_read(true).map(|_| ()) }
+    pub(super) fn droid_shown(&mut self) -> &mut Screen { &mut self.me.mob.now }
     pub(super) fn droid_items(&self) -> &[Item] { &self.me.mob.now.items }
     pub(super) fn droid_size(&self) -> (i32, i32) { (self.me.mob.now.wide, self.me.mob.now.tall) }
     pub(super) fn droid_key(&mut self, key: &str) -> R<()> { self.droid("key", json!({ "key": key })).map(|_| ()) }

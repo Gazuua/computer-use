@@ -49,6 +49,7 @@ impl Worker {
 
     /// 떠 있는 앱의 이름을 모두 읽고 하던 화면으로 돌아온다.
     fn running(&mut self) -> R<Vec<String>> {
+        let home = self.droid_front()?.contains("launcher");
         let (mut names, mut now): (Vec<String>, _) = (vec![], self.recents()?);
         let (wide, _) = self.droid_size();
         for _ in 0..TURNS {
@@ -59,8 +60,25 @@ impl Worker {
             if still(&next, &now) { break; }
             now = next;
         }
-        self.droid_key("back")?;
+        self.leave(home)?;
         Ok(names)
+    }
+
+    /// 최근 앱에서 하던 화면으로 돌아온다. 카드를 넘긴 뒤의 첫 「뒤로」는 듣지 않을 때가 있어, 쓰던 앱이 있었으면 나갔는지 보고 다시 누른다.
+    fn leave(&mut self, home: bool) -> R<()> {
+        for _ in 0..3 {
+            self.droid_key("back")?;
+            if home { return Ok(()); }
+            let t = Instant::now();
+            while t.elapsed() < Duration::from_millis(800) {
+                halted()?;
+                if !self.droid_front()?.contains("launcher") { return Ok(()); }
+                sleep(100);
+            }
+            // 늦게 넘어가는 중에 또 누르면 앱 안에서 뒤로 간다. 카드가 아직 보일 때만 다시 누른다
+            if self.cards()?.is_empty() || !self.droid_front()?.contains("launcher") { return Ok(()); }
+        }
+        Err("최근 앱 화면에서 나오지 못함".into())
     }
 
     /// `which`에 맞는 앱을 닫는다. `one`이면 하나 닫고 끝낸다. 닫은 것과 못 닫은 것.
@@ -117,7 +135,10 @@ impl Worker {
 
     /// 지금 떠 있는 앱을 기억한다. 못 읽으면 기억하지 않고, 그러면 나중에 아무것도 닫지 않는다.
     pub(super) fn tidy_start(&mut self, held: bool) {
+        // 최근 앱을 읽은 것은 보여 준 화면이 아니다. 되돌려 놓지 않으면 하던 앱을 사용자가 바꾼 것으로 본다
+        let shown = std::mem::take(self.droid_shown());
         let v = self.running();
+        *self.droid_shown() = shown;
         self.record("recents", &v.as_ref().map(|v| format!("떠 있는 앱 {}개", v.len())).map_err(Clone::clone));
         *self.droid_before() = v.ok().map(|names| Before { names, held });
     }
