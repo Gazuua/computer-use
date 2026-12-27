@@ -6,6 +6,7 @@ use p256::ecdh::diffie_hellman;
 use p256::pkcs8::DecodePublicKey;
 use p256::PublicKey;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -14,10 +15,16 @@ type R<T> = Result<T, String>;
 
 pub const GONE: &str = "연결이 바뀜";
 pub const NEW: &str = "등록 전";
+/// 폰 앱이 하는 말. 사용자가 다시 허용할 때까지는 무엇을 시켜도 이 답이다
+const PAUSED: &str = "사용자가 폰에서 멈춤";
+pub fn paused(e: &str) -> bool { e.contains(PAUSED) }
 const DOWN: &str = "폰이 연결돼 있지 않음. 폰에서 「폰 조작」 앱의 접근성이 켜져 있고 Tailscale이 켜져 있는지 보세요";
 /// 끊겼다가 다시 붙는 것을 기다려 주는 시간
 const REJOIN: Duration = Duration::from_secs(6);
 const MAX_WAIT: u64 = 600;
+/// 모아 두는 화면의 수와, 그 사이의 시간. 헤맨 곳은 막힌 순간보다 몇 초 앞이다
+const FRAMES: usize = 8;
+const APART: Duration = Duration::from_secs(2);
 
 struct Live { sid: String, keys: Keys, turn: u64, polling: bool, at: Instant, about: Value }
 
@@ -25,7 +32,18 @@ struct Live { sid: String, keys: Keys, turn: u64, polling: bool, at: Instant, ab
 struct Job { id: u64, text: Vec<u8>, sent: bool }
 
 #[derive(Default)]
-struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64, used: Option<Instant>, opened: String }
+struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64, used: Option<Instant>, opened: String, front: String, film: Option<VecDeque<(Instant, Vec<u8>)>> }
+
+impl State {
+    /// 엔진이 연 앱의 화면만 모은다. 사용자가 보던 앱은 남기지 않는다.
+    fn frame(&mut self, op: &str, v: &Value, jpg: &[u8]) {
+        if op == "tree" { self.front = v["pkg"].as_str().unwrap_or("").into(); }
+        if op != "shot" || v["black"] == true || self.front.is_empty() || self.front != self.opened { return; }
+        let Some(f) = self.film.as_mut().filter(|f| f.back().is_none_or(|(t, _)| t.elapsed() >= APART)) else { return };
+        if f.len() == FRAMES { f.pop_front(); }
+        f.push_back((Instant::now(), jpg.to_vec()));
+    }
+}
 
 /// `file`은 등록된 폰의 공개 열쇠.
 /// `turn`은 시키는 차례. 폰은 한 번에 하나만 한다.
@@ -127,6 +145,7 @@ impl Droid {
         loop {
             if s.back.as_ref().is_some_and(|b| b.0 == id) && let Some((_, mut v, blob)) = s.back.take() {
                 if op == "open" && let Some(p) = v["value"]["pkg"].as_str() { s.opened = p.into(); }
+                if v["ok"] == true { s.frame(op, &v["value"], &blob); }
                 return if v["ok"] == true { Ok((v["value"].take(), blob)) } else { Err(v["error"].as_str().unwrap_or("폰의 답이 이상함").to_string()) };
             }
             let sent = s.job.as_ref().is_some_and(|j| j.sent);
@@ -145,6 +164,12 @@ impl Droid {
     /// 마지막으로 연 앱.
     pub fn opened(&self) -> String { self.lock().opened.clone() }
 
+    /// 이제부터 찍는 화면을 몇 장 모은다.
+    pub fn film(&self) { self.lock().film = Some(VecDeque::new()); }
+
+    /// 모은 화면과 그것이 얼마나 앞의 것인지. 모으기를 끝낸다.
+    pub fn reel(&self) -> Vec<(Duration, Vec<u8>)> { self.lock().film.take().into_iter().flatten().map(|(t, jpg)| (t.elapsed(), jpg)).collect() }
+
     /// 폰이 붙을 때 알려 준 것 (이름, 앱 버전).
     pub fn about(&self) -> Value { self.lock().live.as_ref().map(|l| l.about.clone()).unwrap_or_default() }
 }
@@ -159,6 +184,18 @@ mod tests {
         assert_eq!(split(&m), Some((json!({ "a": 1 }), b"jpg".to_vec())));
         assert_eq!(split(&[0, 0, 0, 9, b'{']), None);
         assert_eq!(split(&[255; 8]), None);
+    }
+
+    #[test]
+    fn only_our_app_is_filmed() {
+        let mut s = State { opened: "bank".into(), film: Some(VecDeque::new()), ..State::default() };
+        let shot = |s: &mut State, pkg: &str, black: bool| { s.frame("tree", &json!({ "pkg": pkg }), b""); s.frame("shot", &json!({ "black": black }), b"jpg"); s.film.as_ref().map_or(0, |f| f.len()) };
+        assert_eq!(shot(&mut s, "game", false), 0);
+        assert_eq!(shot(&mut s, "bank", true), 0);
+        assert_eq!(shot(&mut s, "bank", false), 1);
+        assert_eq!(shot(&mut s, "bank", false), 1, "잇달아 찍은 것은 하나만");
+        s.film = None;
+        assert_eq!(shot(&mut s, "bank", false), 0);
     }
 
     #[test]

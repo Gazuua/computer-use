@@ -258,10 +258,12 @@ impl Clock {
         while let Some(name) = t.left.first().cloned() {
             let r = steps(&name).and_then(|steps| {
                 let t = Instant::now();
+                self.droid.film();
                 let r = self.lanes.handle(WHO, Request::Do { steps, brief: false }).0;
                 saved::note(&name, t.elapsed().as_secs_f64(), r.ok, &r.text);
                 if r.ok { Ok(()) } else { Err(r.text) }
             });
+            let reel = self.droid.reel();
             let Err(e) = r else {
                 t.left.remove(0);
                 (t.done, t.tried) = (t.done + 1, 0);
@@ -269,14 +271,16 @@ impl Clock {
             };
             t.why = format!("{name}: {}", saved::stuck(&e).1);
             // 사용자가 멈췄거나 승인을 기다리면 이번에는 거기까지다
-            let (ask, stop) = (e.contains("승인 필요 ["), e.contains("사용자가 폰에서 멈춤"));
+            let (ask, stop) = (e.contains("승인 필요 ["), crate::droid::paused(&e));
             if ask || stop {
+                // 사용자가 멈춘 것은 대개 헤매는 것을 보고서다
+                if stop { self.keep(&name, t.tried + 1, &e, reel); }
                 t.bad.push(format!("{name}: {}", if ask { "승인을 기다림" } else { "폰에서 멈춤" }));
                 t.left.remove(0);
                 if !t.left.is_empty() { t.bad.push(format!("안 한 것 {}", t.left.join(" · "))); }
                 return true;
             }
-            self.keep(&name, t.tried + 1, &e);
+            self.keep(&name, t.tried + 1, &e, reel);
             t.tried += 1;
             t.after = Instant::now() + self.unit * 600;
             if t.tried >= TRIES {
@@ -289,8 +293,8 @@ impl Clock {
         true
     }
 
-    /// 막힌 순간의 화면과 글을 이 PC에만 며칠 둔다. 끝나면 앱을 닫아 무엇에 막혔는지 볼 수 없다. 사용자가 보던 앱이면 찍지 않는다.
-    fn keep(&self, name: &str, nth: u32, text: &str) {
+    /// 막힌 순간과 그 앞의 화면(`reel`), 글을 이 PC에만 며칠 둔다. 끝나면 앱을 닫아 무엇에 막혔는지 볼 수 없다. 사용자가 보던 앱이거나 멈춘 폰이면 새로 찍지 않는다.
+    fn keep(&self, name: &str, nth: u32, text: &str, reel: Vec<(Duration, Vec<u8>)>) {
         let dir = saved::dir().join("_stuck");
         if std::fs::create_dir_all(&dir).is_err() { return; }
         for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -299,7 +303,8 @@ impl Clock {
         }
         let file = |end: &str| dir.join(format!("{}_{name}_{nth}.{end}", now().replace(':', "").replace(' ', "_")));
         let _ = saved::write(&file("txt"), text.as_bytes());
-        let ours = |v: serde_json::Value| v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == self.droid.opened());
+        for (ago, jpg) in reel { let _ = saved::write(&file(&format!("{:02}초전.jpg", ago.as_secs())), &jpg); }
+        let ours = |v: serde_json::Value| v["paused"] != true && v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == self.droid.opened());
         if !load(name).is_ok_and(|s| s.places().iter().any(|p| p == "phone")) || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| ours(v)) { return; }
         let (r, jpg) = self.lanes.handle(WHO, Request::Shot { window: "phone".into(), max: None });
         if r.ok && !jpg.is_empty() { let _ = saved::write(&file("jpg"), &jpg); }

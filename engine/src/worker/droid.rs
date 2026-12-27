@@ -620,6 +620,7 @@ impl Worker {
         loop {
             halted()?;
             let why = match read {
+                Err(e) if crate::droid::paused(&e) => return Err(e),
                 Err(e) => e,
                 Ok(els) if skip.iter().any(|p| any(p, &els)) => return Err(replay::HERE.into()),
                 Ok(els) => match pick(&els) {
@@ -945,8 +946,10 @@ impl Worker {
             let limit = Duration::from_millis(s.wait.unwrap_or(8000).min(60_000));
             loop {
                 halted()?;
-                if self.droid_read(false).is_ok_and(|els| wants.iter().any(|(pick, low)| match pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| says(e, low)) })) {
-                    return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis()));
+                match self.droid_read(false) {
+                    Ok(els) if wants.iter().any(|(pick, low)| match pick { Some(p) => any(p, &els), None => els.iter().any(|(_, e)| says(e, low)) }) => return Ok(format!("{}ms 만에 나타남", t.elapsed().as_millis())),
+                    Err(e) if crate::droid::paused(&e) => return Err(e),
+                    _ => {}
                 }
                 if t.elapsed() > limit { return Err(replay::LATE.into()); }
                 sleep(300);

@@ -28,7 +28,7 @@ const board = () => new Promise((done) => http.get({ host: '127.0.0.1', port: PO
 const until = async (f, ms = 6000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(40); } };
 const news = (name) => until(async () => (await board()).recent?.find((r) => r.what === name && r.news));
 
-const HOME = 'com.sec.android.app.launcher';
+const HOME = 'com.sec.android.app.launcher', PIC = fs.readFileSync(path.join(import.meta.dirname, 'pics/visit.jpg'));
 const world = {
   apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
   pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0,
@@ -47,6 +47,9 @@ const world = {
     if (j.op === 'state') return { pkg, app: pkg, locked: this.locked, off: this.off, paused: this.paused };
     if (this.paused) throw new Error('사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함');
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
+    if (j.op === 'open' && this.pic) { this.opened.push(j.what); this.front(j.what, 'com.bank.test'); return { pkg: this.pkg, app: '은행' }; }
+    if (j.op === 'shot' && this.pic) { this.shots++; return { value: { w: 1080, h: 2316, scale: 1 }, blob: PIC }; }
+    if (j.op === 'tree' && this.pic && pkg === 'com.bank.test') return { w: 1080, h: 2316, pkg, app: '은행', title: '', nodes: [] };
     if (j.op === 'open') { this.opened.push(j.what); this.front(j.what, 'com.shop.test'); if (this.leave) setTimeout(() => { this.front('게임', 'com.game.test'); }, 150); return { pkg: 'com.shop.test', app: '가게' }; }
     if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5 }, blob: Buffer.from('사진') };
     if (j.op === 'tree') return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: this.view >= 0 ? this.cards() : this.nodes() };
@@ -65,7 +68,7 @@ const world = {
     if (j.op === 'key' && j.key === 'home') { this.homes++; this.pkg = HOME; this.view = -1; this.broken--; return null; }
     return null;
   },
-  clear() { Object.assign(this, { apps: ['메모', '메시지', '지도'], view: -1, pkg: HOME, opened: [], pressed: [], homes: 0, broken: 0, leave: false, locked: false, paused: false }); },
+  clear() { Object.assign(this, { apps: ['메모', '메시지', '지도'], view: -1, pkg: HOME, opened: [], pressed: [], homes: 0, broken: 0, leave: false, locked: false, paused: false, pic: false, shots: 0 }); },
 };
 const put = (name, s) => fs.writeFileSync(path.join(saved, `${name}.json`), JSON.stringify(s));
 /** 지금 바로 할 차례인 일정 하나만 둔다 */
@@ -77,6 +80,9 @@ try {
   put('하나', { about: '하나', steps: [{ open: '가게', in: 'phone' }, { click: 'button "받기"', in: 'phone', wait: 500 }] });
   put('둘', { about: '둘', steps: [{ open: '둘째 가게', in: 'phone' }] });
   put('셋', { about: '셋', steps: [{ open: '가게', in: 'phone' }, { click: 'button "결제하기"', in: 'phone' }] });
+  put('넷', { about: '넷', steps: [{ open: '은행', in: 'phone' }, { click: 'text "없는 글"', in: 'phone', wait: 20000 }] });
+  put('다섯', { about: '다섯', steps: [{ open: '은행', in: 'phone' }, { wait_for: 'text "없는 글"', in: 'phone', wait: 20000 }] });
+  put('여섯', { about: '여섯', steps: [{ open: '은행', in: 'phone' }, { repeat: [{ key: 'back', if: 'text "없는 글"', in: 'phone' }], until: 'text "없는 글"', max: 2, wait: 20000 }] });
   put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
 
   // 정하기
@@ -165,6 +171,23 @@ try {
   check('사용자가 다른 앱으로 가면 홈으로 보내지도 앱을 닫지도 않음', world.homes === 0 && world.apps[0] === '게임' && world.apps.includes('가게') && world.pkg === 'com.game.test' && world.pressed.length === 0, [world.homes, world.pkg]);
   const seen = fs.readdirSync(path.dirname(old));
   check('그때는 까닭만 적고 화면은 찍지 않음', seen.length > 0 && seen.every((n) => n.endsWith('.txt')), seen);
+
+  // 헤매는 것을 보고 사용자가 멈추면
+  fs.rmSync(path.dirname(old), { recursive: true }); world.clear(); world.pic = true;
+  plan('헤맴', { run: ['넷'] });
+  await until(() => world.shots); await sleep(2600);
+  const shots = world.shots; world.paused = true;
+  n = await news('헤맴');
+  const film = fs.readdirSync(path.dirname(old)).sort();
+  check('사용자가 멈추면 그 앞의 화면 몇 장과 까닭을 남김', n?.place.startsWith('넷: 폰에서 멈춤') && film.length === 3 && film.filter((n) => /_넷_1\.\d\d초전\.jpg$/.test(n)).length === 2 && film.some((n) => n.endsWith('_넷_1.txt')), [n, film]);
+  check('멈춘 뒤에는 찍지 않음', world.shots === shots, [shots, world.shots]);
+  for (const name of ['다섯', '여섯']) {
+    world.clear(); world.pic = true;
+    plan(name, { run: [name] });
+    await until(() => world.shots); world.paused = true;
+    n = await news(name);
+    check(`기다리는 중에 멈춰도 바로 끝냄 (${name})`, n?.place.startsWith(`${name}: 폰에서 멈춤`), n);
+  }
 
   world.clear(); world.paused = true;
   plan('멈춤', { run: ['하나'] });
@@ -259,7 +282,7 @@ try {
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
   r = await pc('sheet', '루틴');
-  check('결과가 표에 쌓임', r.out.split('\n').length === 10 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  check('결과가 표에 쌓임', r.out.split('\n').length === 13 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
   r = await pc('sheet', '명령 기록');
   check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();

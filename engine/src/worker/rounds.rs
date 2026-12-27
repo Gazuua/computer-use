@@ -111,7 +111,7 @@ impl Worker {
         let (t, limit, mut shut) = (Instant::now(), Duration::from_millis(ms.min(60_000)), 0);
         loop {
             halted()?;
-            match self.any_there(until, &s.r#in) { Ok(true) => return Ok(true), Err(e) if t.elapsed() >= limit => return Err(e), _ => {} }
+            match self.any_there(until, &s.r#in) { Ok(true) => return Ok(true), Err(e) if t.elapsed() >= limit || crate::droid::paused(&e) => return Err(e), _ => {} }
             let closed = self.clear(s)?;
             shut += closed as u32;
             if shut > SHUTS { return Err(format!("{} 단추를 {SHUTS}번 눌러도 닫히지 않음", first(&s.clear))); }
