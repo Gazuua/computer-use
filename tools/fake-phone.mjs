@@ -47,9 +47,9 @@ export class Phone {
   /** 끊길 때까지 시키는 일을 한다 */
   async loop(world) {
     this.on = true;
-    let back = [{ about: { name: '시험 폰' } }];
+    let back = [{ about: { name: '시험 폰' } }], wait = 0; // 붙었는지 바로 알게 첫 요청은 걸어 두지 않는다
     while (this.on) {
-      const p = this.next(...back); this.cur = p;
+      const p = this.next(back[0], back[1], wait); this.cur = p; wait = 20;
       const r = await p;
       if (r.status !== 200) { this.end = r.status; break; }
       const j = this.open(r.body);

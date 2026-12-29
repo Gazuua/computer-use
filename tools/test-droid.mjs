@@ -456,6 +456,10 @@ try {
   check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
   }
   back.stop();
+  // 걸어 두면 폰 앱은 시킬 일이 생길 때까지 이어진 줄 모른다
+  const last = new Phone(post, me.id); await last.join();
+  const t5 = Date.now(), quick = await last.next({ about: { name: '시험 폰' } }, undefined, 0);
+  check('다시 붙은 폰의 첫 요청에는 바로 답함', quick.status === 200 && !last.open(quick.body).id && Date.now() - t5 < 1000, `${quick.status} ${Date.now() - t5}ms`);
 } finally {
   for (const k of kids) k.kill();
   await sleep(300);

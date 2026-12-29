@@ -128,6 +128,6 @@ class MainActivity : Activity() {
         fun pause(on: Boolean) = Hands.pause(this@MainActivity, on)
 
         @JavascriptInterface
-        fun retry() { if (!front) return; if (Hands.now == null) Link.hello(applicationContext) else Link.poke() }
+        fun retry() { if (front) Link.retry(applicationContext) }
     }
 }

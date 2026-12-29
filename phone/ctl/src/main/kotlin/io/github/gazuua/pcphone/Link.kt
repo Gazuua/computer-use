@@ -75,6 +75,12 @@ object Link {
         if (cur != null && SystemClock.elapsedRealtime() - since > 20_000) { fresh = true; drop() }
     }
 
+    /** 사용자가 누른 「다시」. 해 보고 있는 것이 보이게 「연결 중」으로 바꾼다. 결과가 나오면 다시 바뀐다 */
+    fun retry(c: Context) {
+        if (state == "ts" || state == "pc" || state == "net") say("wait")
+        if (run) poke() else hello(c)
+    }
+
     /** 접근성을 켜기 전에도 등록 번호를 PC에 알려 둔다 */
     fun hello(c: Context) = thread { if (!run) try { say(if (join() == null) "new" else "off") } catch (e: Exception) { say(why(c)) } }
 
@@ -145,7 +151,8 @@ object Link {
                 }
                 if (session == null) { session = s; back = pack(about, ByteArray(0)); last = -1 }
                 val sealed = s.seal(back)
-                val wait = if (power.isInteractive) 50 else 600
+                // 끊겼다 붙을 때는 걸어 두지 않고 바로 답을 받는다. 걸어 두면 시킬 일이 생길 때까지 이어진 줄 모르고 「못 닿음」으로 남는다
+                val wait = if (state != "ok") 0 else if (power.isInteractive) 50 else 600
                 val r = post("/api/droid/next?sid=${s.sid}&n=${s.sent}&wait=$wait", "application/octet-stream", sealed, wait)
                 if (r.code == 410) { session = null; continue } // PC가 다시 켜졌다
                 if (r.code != 200) throw IOException("답 ${r.code}")
