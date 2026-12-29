@@ -381,6 +381,28 @@ try {
   o = await did(walk);
   check('뒤로가 안 먹는 앱에서는 하던 앱을 열어 돌아옴', at.taps.join() === 'bag' && at.backs === 3 && at.opened === 1 && o.includes('1개'), JSON.stringify(at) + o);
   const flat = world.tour;
+  // 다른 앱이 뜨는 동안에는 앞에 있는 앱의 이름이 비어 있고, 그때의 「뒤로」는 하던 앱이 받는다
+  let blur = 0, lost = 0;
+  world.tour = (j) => {
+    if (blur && Date.now() < blur) {
+      if (j.op === 'state') return { pkg: '', app: '', locked: false };
+      if (j.op === 'key') { lost++; at.away = ''; world.bank = 'home'; return null; }
+    }
+    const r = flat(j); if (j.op === 'touch' && at.away) blur = Date.now() + 900; return r;
+  };
+  world.bank = 'cart2'; at = trip(); await pc('look', 'phone');
+  o = await did(walk);
+  check('다른 앱이 뜨는 중에는 뒤로를 누르지 않고 기다림', !lost && at.backs === 1 && world.bank === 'cart2' && o.includes('1개') && o.includes('더 없음'), JSON.stringify({ ...at, lost }) + o);
+  // 누른 앱이 늦게 떠서, 다음 것을 찾는 중에 목록을 덮는다
+  let slow = '';
+  world.tour = (j) => {
+    if (j.op === 'touch' && world.bank === 'cart') { at.taps.push(spots.cart.find((b) => inside(j.path[0], b))?.[4]); slow = 'com.shop.test'; return null; }
+    if (j.op === 'scroll' && slow) { at.away = slow; slow = ''; world.bank = 'cart2'; return 1; }
+    return flat(j);
+  };
+  world.bank = 'cart'; at = trip(); await pc('look', 'phone');
+  o = await did(walk);
+  check('늦게 뜬 앱이 목록을 덮어도 돌아와서 마저 봄', at.taps.join() === 'apple,bag' && at.backs === 2 && !at.away && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
   world.tour = (j) => { if (j.op === 'scroll' && world.bank === 'cart2') { world.bank = 'visit'; return 1; } return flat(j); };
   world.bank = 'cart'; at = trip();
   o = await did(walk);

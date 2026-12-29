@@ -687,14 +687,27 @@ impl Worker {
     /// 지금 앞에 있는 앱.
     pub(super) fn droid_app(&mut self) -> R<String> { Ok(self.droid("state", json!({}))?["pkg"].as_str().unwrap_or("").to_string()) }
 
+    /// 앞에 있는 앱. 앱이 바뀌는 중에는 이름이 비어 있다. 그때 「뒤로」를 누르면 하던 앱이 받아 목록에서 나가 버린다.
+    fn droid_landed(&mut self) -> R<String> {
+        let t = Instant::now();
+        loop {
+            let pkg = self.droid_app()?;
+            if !pkg.is_empty() || t.elapsed() > Duration::from_secs(3) { return Ok(pkg); }
+            halted()?;
+            sleep(120);
+        }
+    }
+
     /// 누르고 들어갔던 곳에서 한 걸음 돌아온다.
     pub(super) fn droid_back(&mut self, home: &str) -> R<()> {
-        let pkg = self.droid_app()?;
+        let pkg = self.droid_landed()?;
         // 우리가 누른 것으로는 홈 화면에 가지 않는다
         if pkg != home && pkg.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
         // 다른 앱으로 넘어갔어도 「뒤로」로 나온다. 브라우저는 그때 이번에 열린 탭을 닫는다
         let mut at = pkg;
-        for _ in 0..if at == home { 1 } else { BACKS } {
+        for n in 0..if at == home { 1 } else { BACKS } {
+            // 앞의 「뒤로」가 늦게 들었을 수 있다
+            if n > 0 { at = self.droid_landed()?; if at == home || at.contains("launcher") { break; } }
             self.droid_key("back")?;
             if at == home { break; }
             let t = Instant::now();
@@ -713,7 +726,7 @@ impl Worker {
     }
 
     /// `each`에 맞는 것 가운데 아직 안 누른 맨 위의 것을 누른다. 안 보이면 아래로 밀며 찾고, 끝까지 없으면 None.
-    pub(super) fn droid_next(&mut self, s: &Step, spec: &str, done: &mut Vec<Vec<String>>) -> R<Option<String>> {
+    pub(super) fn droid_next(&mut self, s: &Step, spec: &str, home: &str, done: &mut Vec<Vec<String>>) -> R<Option<String>> {
         let pick = |l: &str| replay::element(l).ok_or_else(|| format!("look에 보이는 줄을 적으세요: {l}"));
         let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
         let (want, only, not, on) = (pick(spec)?, picks(&s.beside)?, picks(&s.except)?, picks(&s.on)?);
@@ -733,8 +746,13 @@ impl Worker {
                     return Ok(Some(name.join(" ")));
                 }
                 Err(e) if e == "없음" => {}
-                // 밀어 내려오다 목록을 지나쳤다
-                Err(e) if e == AWAY && n > 0 => return Ok(None),
+                Err(e) if e == AWAY && n > 0 => {
+                    // 밀어 내려오다 목록을 지나쳤다. 앞서 누른 것이 늦게 열려 덮은 것이면 돌아와 마저 본다
+                    if self.droid_landed()? == home { return Ok(None); }
+                    self.droid_back(home)?;
+                    last = false;
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
             if last { return Ok(None); }

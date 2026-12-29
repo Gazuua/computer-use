@@ -34,7 +34,7 @@ impl Worker {
             self.arrive(s, &home, n > 0)?;
             if n == max { break; }
             if let Some(spec) = &s.each {
-                let Some(name) = self.droid_next(s, spec, done)? else { return Ok(tally(done, "더 없음")) };
+                let Some(name) = self.droid_next(s, spec, &home, done)? else { return Ok(tally(done, "더 없음")) };
                 self.record("click", &Ok(format!("{}바퀴 {name}", n + 1)));
             }
             for (i, q) in inner.iter().enumerate() {
