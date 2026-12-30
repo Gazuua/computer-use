@@ -90,6 +90,15 @@ pub(super) fn call_it(app: &str, name: &str, items: &[Item], pic: &Pic, px: impl
     Ok((format!("\"{name}\"(으)로 기억함"), Some(format!("{} \"{}\"", e.kind, crate::pick::escape(&name)))))
 }
 
+/// 남겨 둔 폰 화면 하나에서 읽은 것. 도는 중에 읽는 것과 똑같이 읽고 똑같이 찾는다.
+pub struct Still(Vec<(u32, Item)>);
+
+impl Still {
+    pub fn read(jpg: &[u8], app: &str) -> R<Still> { Ok(Still(pictured(&Pic::open(jpg)?, 1.0, &Names::of(app))?.into_iter().map(|e| (0, e)).collect())) }
+    pub fn shows(&self, p: &Pick) -> bool { any(p, &self.0) }
+    pub fn lines(&self) -> Vec<&str> { self.0.iter().map(|(_, e)| e.line.as_str()).collect() }
+}
+
 pub(super) const NO_AS: &str = "as는 글자가 안 읽히는 화면에서만 씀. 여기서는 요소 번호로 충분함";
 
 /// PC의 창에서 찍은 것과, 그 창이 화면에서 있던 자리.

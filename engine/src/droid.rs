@@ -6,7 +6,6 @@ use p256::ecdh::diffie_hellman;
 use p256::pkcs8::DecodePublicKey;
 use p256::PublicKey;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -22,8 +21,8 @@ const DOWN: &str = "폰이 연결돼 있지 않음. 폰에서 「폰 조작」 �
 /// 끊겼다가 다시 붙는 것을 기다려 주는 시간
 const REJOIN: Duration = Duration::from_secs(6);
 const MAX_WAIT: u64 = 600;
-/// 모아 두는 화면의 수와, 그 사이의 시간. 헤맨 곳은 막힌 순간보다 몇 초 앞이다
-const FRAMES: usize = 8;
+/// 명령 하나에서 모아 두는 화면의 수와, 누르지 않고 기다리는 동안 남기는 간격
+const FRAMES: usize = 150;
 const APART: Duration = Duration::from_secs(2);
 
 struct Live { sid: String, keys: Keys, turn: u64, polling: bool, at: Instant, about: Value }
@@ -32,16 +31,46 @@ struct Live { sid: String, keys: Keys, turn: u64, polling: bool, at: Instant, ab
 struct Job { id: u64, text: Vec<u8>, sent: bool }
 
 #[derive(Default)]
-struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64, used: Option<Instant>, opened: String, front: String, film: Option<VecDeque<(Instant, Vec<u8>)>> }
+struct State { live: Option<Live>, coming: Option<Live>, job: Option<Job>, back: Option<(u64, Value, Vec<u8>)>, count: u64, used: Option<Instant>, opened: String, front: String, film: Option<Film> }
+
+/// 일정이 도는 동안 찍은 화면. 누르기 직전에 본 것과 마지막에 본 것은 빠뜨리지 않는다.
+/// 앞의 `sure`장은 엔진이 연 앱의 것이 틀림없다. 그 뒤는 찍는 사이 사용자가 다른 앱으로 갔을 수 있어 아직 모른다.
+#[derive(Default)]
+struct Film { shots: Vec<Shot>, sure: usize }
+
+/// `loose`면 앞의 것과 너무 가까워, 다음 것이 오면 자리를 내준다.
+struct Shot { at: Instant, hms: String, jpg: Vec<u8>, loose: bool }
+
+impl Film {
+    fn add(&mut self, jpg: &[u8]) {
+        if self.shots.last().is_some_and(|s| s.jpg == jpg) { return; }
+        self.shots.pop_if(|s| s.loose);
+        self.sure = self.sure.min(self.shots.len());
+        let loose = self.shots.last().is_some_and(|s| s.at.elapsed() < APART);
+        if self.shots.len() == FRAMES { self.shots.remove(0); self.sure = self.sure.saturating_sub(1); }
+        self.shots.push(Shot { at: Instant::now(), hms: crate::clock::hms(), jpg: jpg.to_vec(), loose });
+    }
+
+    /// 마지막 화면을 보고 무엇을 하려 한다. `found`면 그 화면에서 찾은 것을 누르는 것이라 우리 앱의 것이 틀림없다.
+    fn act(&mut self, found: bool) {
+        if let Some(s) = self.shots.last_mut() { s.loose = false; }
+        if found { self.sure = self.shots.len(); }
+    }
+
+    /// 앞에 있는 앱을 알았다. 우리 앱이 아니면 그것인지 모르고 찍은 것을 버린다.
+    fn front(&mut self, ours: bool) { if ours { self.sure = self.shots.len() } else { self.shots.truncate(self.sure) } }
+}
 
 impl State {
     /// 엔진이 연 앱의 화면만 모은다. 사용자가 보던 앱은 남기지 않는다.
     fn frame(&mut self, op: &str, v: &Value, jpg: &[u8]) {
-        if op == "tree" { self.front = v["pkg"].as_str().unwrap_or("").into(); }
-        if op != "shot" || v["black"] == true || self.front.is_empty() || self.front != self.opened { return; }
-        let Some(f) = self.film.as_mut().filter(|f| f.back().is_none_or(|(t, _)| t.elapsed() >= APART)) else { return };
-        if f.len() == FRAMES { f.pop_front(); }
-        f.push_back((Instant::now(), jpg.to_vec()));
+        // 앱이 바뀌는 중에는 이름이 비어 있다
+        let pkg = v["pkg"].as_str().filter(|p| !p.is_empty() && matches!(op, "tree" | "state"));
+        if op == "tree" || pkg.is_some() { self.front = pkg.unwrap_or("").into(); }
+        let ours = !self.front.is_empty() && self.front == self.opened;
+        let Some(f) = &mut self.film else { return };
+        if pkg.is_some() { f.front(ours); }
+        if op == "shot" && ours && v["black"] != true { f.add(jpg); }
     }
 }
 
@@ -135,6 +164,7 @@ impl Droid {
         let mut s = self.lock();
         s.count += 1;
         if op != "state" { s.used = Some(Instant::now()); }
+        if let Some(f) = s.film.as_mut().filter(|_| matches!(op, "touch" | "act" | "key" | "scroll")) { f.act(matches!(op, "touch" | "act")); }
         let id = s.count;
         args["id"] = json!(id);
         args["op"] = json!(op);
@@ -164,11 +194,17 @@ impl Droid {
     /// 마지막으로 연 앱.
     pub fn opened(&self) -> String { self.lock().opened.clone() }
 
-    /// 이제부터 찍는 화면을 몇 장 모은다.
-    pub fn film(&self) { self.lock().film = Some(VecDeque::new()); }
+    /// 이제부터 찍는 화면을 모은다.
+    pub fn film(&self) { self.lock().film = Some(Film::default()); }
 
-    /// 모은 화면과 그것이 얼마나 앞의 것인지. 모으기를 끝낸다.
-    pub fn reel(&self) -> Vec<(Duration, Vec<u8>)> { self.lock().film.take().into_iter().flatten().map(|(t, jpg)| (t.elapsed(), jpg)).collect() }
+    /// 모은 화면과 그것을 찍은 때(083015). 모으기를 끝낸다.
+    pub fn reel(&self) -> Vec<(String, Vec<u8>)> {
+        // 마지막 것을 찍은 뒤로 앱이 그대로인지 물어본다. 답이 없으면 그것은 버린다
+        if self.lock().film.as_ref().is_some_and(|f| f.sure < f.shots.len()) { let _ = self.call("state", json!({}), Duration::from_secs(4)); }
+        let Some(mut f) = self.lock().film.take() else { return vec![] };
+        f.front(false);
+        f.shots.into_iter().map(|s| (s.hms, s.jpg)).collect()
+    }
 
     /// 폰이 붙을 때 알려 준 것 (이름, 앱 버전).
     pub fn about(&self) -> Value { self.lock().live.as_ref().map(|l| l.about.clone()).unwrap_or_default() }
@@ -186,16 +222,52 @@ mod tests {
         assert_eq!(split(&[255; 8]), None);
     }
 
+    fn filming() -> State { State { opened: "bank".into(), film: Some(Film::default()), ..State::default() } }
+    fn front(s: &mut State, pkg: &str) { s.frame("tree", &json!({ "pkg": pkg }), b""); }
+    fn shot(s: &mut State, jpg: &str) -> String {
+        s.frame("shot", &json!({ "black": jpg == "black" }), jpg.as_bytes());
+        s.film.iter().flat_map(|f| &f.shots).map(|s| String::from_utf8_lossy(&s.jpg)).collect()
+    }
+
     #[test]
     fn only_our_app_is_filmed() {
-        let mut s = State { opened: "bank".into(), film: Some(VecDeque::new()), ..State::default() };
-        let shot = |s: &mut State, pkg: &str, black: bool| { s.frame("tree", &json!({ "pkg": pkg }), b""); s.frame("shot", &json!({ "black": black }), b"jpg"); s.film.as_ref().map_or(0, |f| f.len()) };
-        assert_eq!(shot(&mut s, "game", false), 0);
-        assert_eq!(shot(&mut s, "bank", true), 0);
-        assert_eq!(shot(&mut s, "bank", false), 1);
-        assert_eq!(shot(&mut s, "bank", false), 1, "잇달아 찍은 것은 하나만");
+        let mut s = filming();
+        front(&mut s, "game");
+        assert_eq!(shot(&mut s, "x"), "");
+        front(&mut s, "bank");
+        assert_eq!(shot(&mut s, "black"), "");
+        assert_eq!(shot(&mut s, "a"), "a");
+        front(&mut s, "bank");
+        // 찍는 사이 사용자가 다른 앱으로 갔다
+        s.film.as_mut().unwrap().act(false);
+        assert_eq!(shot(&mut s, "b"), "ab");
+        front(&mut s, "game");
+        assert_eq!(shot(&mut s, "x"), "a");
+        // 화면에서 찾은 것을 눌러 다른 앱이 떴다. 누르기 전에 본 것은 남는다
+        front(&mut s, "bank");
+        shot(&mut s, "c");
+        s.film.as_mut().unwrap().act(true);
+        front(&mut s, "");
+        front(&mut s, "shop");
+        assert_eq!(shot(&mut s, "x"), "ac");
         s.film = None;
-        assert_eq!(shot(&mut s, "bank", false), 0);
+        front(&mut s, "bank");
+        assert_eq!(shot(&mut s, "d"), "");
+    }
+
+    #[test]
+    fn what_was_acted_on_and_the_last_are_kept() {
+        let mut s = filming();
+        front(&mut s, "bank");
+        assert_eq!(shot(&mut s, "a"), "a");
+        assert_eq!(shot(&mut s, "a"), "a", "그대로인 화면은 하나만");
+        assert_eq!(shot(&mut s, "b"), "ab");
+        assert_eq!(shot(&mut s, "c"), "ac", "잇달아 찍은 것은 마지막 것만");
+        s.film.as_mut().unwrap().act(true);
+        assert_eq!(shot(&mut s, "d"), "acd", "보고 누른 것은 잇달아 찍었어도 남긴다");
+        for _ in 0..FRAMES { let f = s.film.as_mut().unwrap(); f.act(true); f.add(format!("{:?}", Instant::now()).as_bytes()); }
+        let f = s.film.as_ref().unwrap();
+        assert!(f.shots.len() <= FRAMES && f.sure <= f.shots.len() && f.shots[0].jpg != b"a", "넘치면 오래된 것부터 버린다");
     }
 
     #[test]

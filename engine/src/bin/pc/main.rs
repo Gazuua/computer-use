@@ -1,5 +1,6 @@
 //! 엔진에 일을 시키는 명령줄. `pc mcp`로 켜면 같은 일을 MCP로 받는다. 모르는 이름은 저장한 명령과 `commands/`에서 찾는다.
 mod cmds;
+mod film;
 mod mcp;
 
 use pc_engine::clock;
@@ -24,6 +25,9 @@ pc when                      정해진 시각에 스스로 할 일과 마지막 
 pc when <이름> [1일] 08:00 <저장한 명령>…    매일(날짜를 적으면 매월) 그 시각에 차례로. 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작
 pc when <이름> [1일] 08:00 --ask <저장한 명령>…   그 시각에 폰으로 묻고 승인하면 바로 시작
 pc when <이름> [1일] 08:00 --say \"글\"       돌리지 않고 폰에 알리기만. pc when <이름> off로 치움
+pc film                      일정이 돌린 명령마다 남긴 화면 (7일)
+pc film <명령> [줄]…         가장 최근 것의 화면마다 그 줄이 보였는지. 줄이 없으면 지금 저장된 명령의 줄 모두. 명령을 고친 뒤 맞는지 볼 때
+pc film <명령> 083015        그때의 화면에서 읽은 것
 pc sheet                     모아 둔 결과의 표 목록. 사용자는 폰 승인 앱의 「결과」에서 봄
 pc sheet <표> [파일|-]       표에 줄을 더함 ({\"cols\":[\"상품\",\"가격\"],\"rows\":[[\"물\",900]]}). 파일이 없으면 내용을 보여 줌. pc sheet <표> off로 치움
 pc html <요소> [몇 겹 바깥]   크롬 탭 속 요소의 HTML. 사이트에 맞춰 확장을 고칠 때 봄
@@ -69,7 +73,7 @@ fn connect() -> Result<std::fs::File, String> {
 }
 
 /// 추가 기능이 가릴 수 없는 이름
-const OWN: [&str; 16] = ["sheet", "app", "when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
+const OWN: [&str; 17] = ["film", "sheet", "app", "when", "look", "do", "approve", "wait", "hand", "shot", "html", "reload", "mcp", "stop", "status", "save", "help"];
 
 /// 저장한 명령을 그대로 다시 한다. 잘되면 짧게, 멈추면 어디서 왜 멈췄는지까지 돌려준다.
 fn replay(name: &str, args: &[String]) -> Option<Result<String, String>> {
@@ -180,6 +184,7 @@ fn main() {
         if let Some(r) = cmds::run(n, &a[1..]) { std::process::exit(r.unwrap_or_else(|e| fail(e)) as i32) }
     }
     if a.first().is_some_and(|n| n == "when") { return match when(&a[1..]) { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
+    if a.first().is_some_and(|n| n == "film") { return match film::film(&a[1..]) { Ok(t) => println!("{t}"), Err(e) => fail(e) }; }
     if a.first().is_some_and(|n| n == "save") {
         let body = a.get(2).map(|f| json_from(f).unwrap_or_else(|e| fail(e)));
         return match save(a.get(1).map(String::as_str), body) { Ok(t) => println!("{t}"), Err(e) => fail(e) };

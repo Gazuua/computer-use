@@ -22,6 +22,7 @@ use crate::proto::{Request, Response, Step, Target};
 use crate::uia::{El, Told, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
 use consent::{Consent, Pending, facts, is_money, presses};
+pub use photo::Still;
 use photo::View;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

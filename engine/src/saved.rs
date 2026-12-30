@@ -126,6 +126,15 @@ impl Saved {
         out
     }
 
+    /// 화면에서 찾는 줄 모두. 나오는 차례대로 한 번씩.
+    pub fn lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for (k, v) in all_steps(&self.steps).iter().flatten().filter(|(k, _)| PLACES.contains(&k.as_str())) {
+            for s in words(v) { if k != "in" && Pick::parse(s).is_some_and(|p| p.is_element()) && !out.iter().any(|o| o == s) { out.push(s.into()); } }
+        }
+        out
+    }
+
     pub fn load(file: &Path) -> Result<Saved, String> {
         let s = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
         serde_json::from_str(s.trim_start_matches('\u{feff}')).map_err(|e| format!("{} 형식 오류: {e}", file.display()))

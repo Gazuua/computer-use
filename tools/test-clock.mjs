@@ -28,7 +28,7 @@ const board = () => new Promise((done) => http.get({ host: '127.0.0.1', port: PO
 const until = async (f, ms = 6000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(40); } };
 const news = (name) => until(async () => (await board()).recent?.find((r) => r.what === name && r.news));
 
-const HOME = 'com.sec.android.app.launcher', PIC = fs.readFileSync(path.join(import.meta.dirname, 'pics/visit.jpg'));
+const HOME = 'com.sec.android.app.launcher', PIC = (n) => fs.readFileSync(path.join(import.meta.dirname, `pics/${n}.jpg`));
 const world = {
   apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
   pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0,
@@ -48,7 +48,8 @@ const world = {
     if (this.paused) throw new Error('사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함');
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
     if (j.op === 'open' && this.pic) { this.opened.push(j.what); this.front(j.what, 'com.bank.test'); return { pkg: this.pkg, app: '은행' }; }
-    if (j.op === 'shot' && this.pic) { this.shots++; return { value: { w: 1080, h: 2316, scale: 1 }, blob: PIC }; }
+    if (j.op === 'shot' && this.pic) { this.shots++; return { value: { w: 1080, h: 2316, scale: 1 }, blob: PIC(this.pic) }; }
+    if (j.op === 'touch' && this.pic && pkg === 'com.bank.test') { this.pressed.push(j.path); this.pic = 'visit'; return null; }
     if (j.op === 'tree' && this.pic && pkg === 'com.bank.test') return { w: 1080, h: 2316, pkg, app: '은행', title: '', nodes: [] };
     if (j.op === 'open') { this.opened.push(j.what); this.front(j.what, 'com.shop.test'); if (this.leave) setTimeout(() => { this.front('게임', 'com.game.test'); }, 150); return { pkg: 'com.shop.test', app: '가게' }; }
     if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5 }, blob: Buffer.from('사진') };
@@ -83,6 +84,7 @@ try {
   put('넷', { about: '넷', steps: [{ open: '은행', in: 'phone' }, { click: 'text "없는 글"', in: 'phone', wait: 20000 }] });
   put('다섯', { about: '다섯', steps: [{ open: '은행', in: 'phone' }, { wait_for: 'text "없는 글"', in: 'phone', wait: 20000 }] });
   put('여섯', { about: '여섯', steps: [{ open: '은행', in: 'phone' }, { repeat: [{ key: 'back', if: 'text "없는 글"', in: 'phone' }], until: 'text "없는 글"', max: 2, wait: 20000 }] });
+  put('일곱', { about: '일곱', steps: [{ open: '은행', in: 'phone' }, { click: 'text "모으기 이자"', in: 'phone' }, { wait_for: ['text "없는 글"', 'text "확인"'], in: 'phone' }] });
   put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
 
   // 정하기
@@ -142,11 +144,17 @@ try {
 
   // 안 되면 나중에 한 번 더
   world.clear(); world.broken = 1;
-  const old = path.join(saved, '_stuck/2020-01-01_0800_하나.txt'); fs.mkdirSync(path.dirname(old), { recursive: true }); fs.writeFileSync(old, ''); fs.utimesSync(old, 1, 1);
+  const runs = path.join(saved, '_runs'), old = path.join(runs, '2020-01-01_0800_하나_1');
+  /** 남긴 것: [폴더, 화면들, 답] */
+  const kept = () => fs.readdirSync(runs).sort().map((d) => [d, fs.readdirSync(path.join(runs, d)).filter((f) => f !== '답.txt').sort(), fs.readFileSync(path.join(runs, d, '답.txt'), 'utf8')]);
+  const wipe = () => fs.rmSync(runs, { recursive: true, force: true });
+  const kept0 = kept();
+  fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, '답.txt'), ''); fs.utimesSync(old, 1, 1);
+  check('됨으로 끝난 것도 화면과 답을 남김', kept0.length === 2 && kept0.every(([d, f, t], i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d_\\d{4}_${['둘', '하나'][i]}_1$`).test(d) && f.length === 1 && /^\d{6}\.jpg$/.test(f[0]) && t.startsWith('com.shop.test\n1 open: ')), kept0);
   plan('다시', { run: ['하나', '둘'] });
   await until(() => world.homes === 1);
-  const left = fs.readdirSync(path.dirname(old)).sort(), kept = (end) => { const f = left.find((n) => n.endsWith(end)); return f ? fs.readFileSync(path.join(path.dirname(old), f), 'utf8') : ''; };
-  check('막힌 화면과 글을 남기고 오래된 것은 지움', left.length === 2 && left.every((n) => /^\d{4}-\d\d-\d\d_\d{4}_하나_1\.(jpg|txt)$/.test(n)) && kept('.jpg') === '사진' && kept('.txt').includes('2 click 실패'), [left, kept('.txt')]);
+  const left = kept(), [stuck] = left.filter(([d]) => d.endsWith('_막힘'));
+  check('막힌 화면과 글을 남기고 오래된 것은 지움', !fs.existsSync(old) && left.filter(([d]) => d.endsWith('_막힘')).length === 1 && /_하나_1_막힘$/.test(stuck[0]) && stuck[1].length === 1 && fs.readFileSync(path.join(runs, stuck[0], stuck[1][0]), 'utf8') === '사진' && stuck[2].includes('2 click 실패'), left);
   await sleep(300);
   check('안 되면 홈으로 가서 기다림', world.opened.join() === '가게' && !ran()['다시'], world.opened);
   n = await news('다시');
@@ -164,25 +172,36 @@ try {
   delete world.glued;
 
   // 사용자가 폰을 쓰기 시작하면
-  world.clear(); world.leave = true; world.broken = 9; fs.rmSync(path.dirname(old), { recursive: true });
+  world.clear(); world.leave = true; world.broken = 9; wipe();
   plan('비킴', { run: ['하나'] });
   await until(() => world.pkg === 'com.game.test');
   await sleep(1500);
   check('사용자가 다른 앱으로 가면 홈으로 보내지도 앱을 닫지도 않음', world.homes === 0 && world.apps[0] === '게임' && world.apps.includes('가게') && world.pkg === 'com.game.test' && world.pressed.length === 0, [world.homes, world.pkg]);
-  const seen = fs.readdirSync(path.dirname(old));
-  check('그때는 까닭만 적고 화면은 찍지 않음', seen.length > 0 && seen.every((n) => n.endsWith('.txt')), seen);
+  check('그때는 까닭만 적고 화면은 찍지 않음', kept().length > 0 && kept().every(([, f, t]) => !f.length && t.includes('실패')), kept());
+
+  // 글자를 사진에서 읽는 앱은 누르기 전에 본 것과 마지막에 본 것을 남긴다
+  wipe(); world.clear(); world.pic = 'home';
+  plan('봄', { run: ['일곱'] });
+  n = await news('봄');
+  const [seen] = kept(), jpg = (f) => fs.readFileSync(path.join(runs, seen[0], f)), at = seen[1].map((f) => f.slice(0, -4));
+  check('됨으로 끝나도 누르기 전의 화면과 마지막 화면을 남김', n?.ok && kept().length === 1 && /_일곱_1$/.test(seen[0]) && seen[1].length === 2 && jpg(seen[1][0]).equals(PIC('home')) && jpg(seen[1][1]).equals(PIC('visit')) && seen[2].startsWith('com.bank.test\n'), [n, seen]);
+  r = await pc('film', '일곱');
+  check('저장한 명령의 줄이 어느 화면에서 보였는지', r.code === 0 && r.out.split('\n').slice(1).join() === `text "모으기 이자"  ${at[0]},text "없는 글"  안 보임,text "확인"  ${at[1]}`, r.out);
+  check('명령에 없는 줄도 대 봄', (await pc('film', '일곱', 'text "사과 이야기"')).out.endsWith(`text "사과 이야기"  ${at[1]}`));
+  check('그 화면에서 읽은 것', (await pc('film', '일곱', at[0])).out.includes('text "512,340원"') && (await pc('film')).out.endsWith(`${seen[0]}  2장`));
+  r = await pc('film', '여덟');
+  check('남긴 것이 없으면 알림', r.code !== 0 && r.out === '여덟: 남긴 화면이 없음', r.out);
 
   // 헤매는 것을 보고 사용자가 멈추면
-  fs.rmSync(path.dirname(old), { recursive: true }); world.clear(); world.pic = true;
+  wipe(); world.clear(); world.pic = 'visit';
   plan('헤맴', { run: ['넷'] });
-  await until(() => world.shots); await sleep(2600);
+  await until(() => world.shots); await sleep(1500);
   const shots = world.shots; world.paused = true;
   n = await news('헤맴');
-  const film = fs.readdirSync(path.dirname(old)).sort();
-  check('사용자가 멈추면 그 앞의 화면 몇 장과 까닭을 남김', n?.place.startsWith('넷: 폰에서 멈춤') && film.length === 3 && film.filter((n) => /_넷_1\.\d\d초전\.jpg$/.test(n)).length === 2 && film.some((n) => n.endsWith('_넷_1.txt')), [n, film]);
+  check('사용자가 멈추면 그 앞의 화면과 까닭을 남김', n?.place.startsWith('넷: 폰에서 멈춤') && kept().length === 1 && /_넷_1_막힘$/.test(kept()[0][0]) && kept()[0][1].length === 1 && kept()[0][2].includes('실패'), [n, kept()]);
   check('멈춘 뒤에는 찍지 않음', world.shots === shots, [shots, world.shots]);
   for (const name of ['다섯', '여섯']) {
-    world.clear(); world.pic = true;
+    world.clear(); world.pic = 'visit';
     plan(name, { run: [name] });
     await until(() => world.shots); world.paused = true;
     n = await news(name);
@@ -282,7 +301,7 @@ try {
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
   r = await pc('sheet', '루틴');
-  check('결과가 표에 쌓임', r.out.split('\n').length === 13 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  check('결과가 표에 쌓임', r.out.split('\n').length === 14 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
   r = await pc('sheet', '명령 기록');
   check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();
