@@ -19,11 +19,11 @@ pub struct Saved {
 }
 
 /// 요소·창·탭을 가리키는 값
-const PLACES: [&str; 21] = [
-    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "on", "clear", "until",
+const PLACES: [&str; 22] = [
+    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "below", "on", "clear", "until",
 ];
 /// 줄을 여럿 적을 수 있는 것
-const MANY: [&str; 8] = ["unless", "wait_for", "if", "beside", "except", "on", "clear", "until"];
+const MANY: [&str; 9] = ["unless", "wait_for", "if", "beside", "except", "below", "on", "clear", "until"];
 
 /// 글에서 떨어진 자리. 글이 보일 때만 하는 것이라 좌표여도 된다
 const AWAY: [&str; 2] = ["off", "by"];
@@ -50,7 +50,7 @@ fn holes(s: &str) -> Vec<&str> {
 
 /// 되풀이 안의 단계까지 모두.
 fn all_steps(v: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
-    v.iter().flat_map(|m| std::iter::once(m.clone()).chain(m.get("repeat").and_then(Value::as_array).into_iter().flatten().filter_map(|s| s.as_object().cloned()))).collect()
+    v.iter().flat_map(|m| std::iter::once(m.clone()).chain(["repeat", "via"].iter().filter_map(|k| m.get(*k)).filter_map(Value::as_array).flatten().filter_map(|s| s.as_object().cloned()))).collect()
 }
 
 fn words(v: &Value) -> Vec<&str> {
@@ -150,7 +150,7 @@ impl Saved {
                 Err(e) => return err(e.to_string()),
                 Ok(s) => if let Err(e) = s.verb() { return err(e) },
             }
-            for (k, v) in all_steps(std::slice::from_ref(m)).iter().flatten().filter(|(k, _)| *k != "repeat") {
+            for (k, v) in all_steps(std::slice::from_ref(m)).iter().flatten().filter(|(k, _)| !["repeat", "via"].contains(&k.as_str())) {
                 let place = PLACES.contains(&k.as_str());
                 if v.is_array() && !MANY.contains(&k.as_str()) && !AWAY.contains(&k.as_str()) { return err(format!("{k}: 좌표는 다음에 맞지 않음. look에 보이는 줄로 적으세요")); }
                 for s in words(v) {
@@ -250,7 +250,7 @@ mod tests {
     /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
     #[test]
     fn every_step_word_is_sorted() {
-        let rest = ["type", "key", "open", "wait", "repeat", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else"];
+        let rest = ["type", "key", "open", "wait", "repeat", "via", "within", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else"];
         let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
         let mut all = step_words();
         v.sort();

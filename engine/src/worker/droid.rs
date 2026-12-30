@@ -1,6 +1,7 @@
 //! 조작하는 폰. 폰 앱은 화면의 요소를 그대로 보내고 시킨 것만 누른다. 무엇을 보여 주고 무엇을 승인받을지는 여기서 정한다.
 use super::photo::{NO_AS, again, call_it, mended, near, pictured, under};
 use super::ready::{FILLING, LOADING, Look, Ready};
+use super::rounds::Done;
 use super::*;
 use crate::eye::{self, Names, Pic};
 use crate::pick::Seen;
@@ -289,8 +290,9 @@ pub(super) fn any(p: &Pick, els: &[(u32, Item)]) -> bool {
     p.any(&all) || p.swapped().is_some_and(|q| q.any(&all)) || p.any(&seen(&misread(p, els)))
 }
 
-/// 다른 앱에서 나올 때 「뒤로」를 누르는 수. 안 되면 하던 앱을 연다
+/// 다른 앱에서 나올 때 「뒤로」를 누르는 수와 거기에 쓰는 시간. 안 되면 하던 앱을 연다
 const BACKS: u32 = 3;
+const LEAVING: Duration = Duration::from_secs(3);
 /// each가 끝을 찾으며 미는 화면 수
 const SCREENS: u32 = 40;
 const AWAY: &str = "on에 적은 화면이 아니라서 누르지 않고 멈춤";
@@ -303,12 +305,24 @@ fn beside(items: &[Item], e: &Item) -> Vec<String> {
     if left.is_empty() { row } else { left }.into_iter().chain([e]).map(|x| x.name.clone()).collect()
 }
 
-/// `want`에 맞고 옆에 `only`가 있으며 `not`이 없는 것 가운데, `done`에 없는 맨 위의 것.
-fn next_of(els: &[(u32, Item)], want: &Pick, only: &[Pick], not: &[Pick], done: &[Vec<String>], tall: i32) -> Option<usize> {
+/// `each`로 고를 것: `want`에 맞고, 옆에 `only`가 있으며 `not`이 없고, `below`에서 아래로 화면 높이의 `within`% 안에 있는 것.
+struct Row { want: Pick, only: Vec<Pick>, not: Vec<Pick>, below: Vec<Pick>, within: u32 }
+
+/// 누르고 돌아온 자리에 그 줄은 그대로인데 단추만 없어졌는지. 다 한 것이다.
+fn is_over(els: &[(u32, Item)], want: &Pick, d: &Done, tall: i32) -> bool {
+    let near: Vec<(u32, Item)> = els.iter().filter(|(_, e)| (e.center().1 - d.y).abs() <= tall / 25).cloned().collect();
+    let Some((_, row)) = d.names.split_last().filter(|(_, row)| !row.is_empty()) else { return false };
+    row.iter().all(|n| near.iter().any(|(_, e)| e.name == *n || eye::alike(&e.name, n))) && !any(want, &near)
+}
+
+/// 고를 것 가운데 `done`에 없는 맨 위의 것.
+fn next_of(els: &[(u32, Item)], Row { want, only, not, below, within }: &Row, done: &[&[String]], tall: i32) -> Option<usize> {
+    let tops: Vec<i32> = els.iter().enumerate().filter(|(i, _)| below.iter().any(|p| any(p, &els[*i..*i + 1]))).map(|(_, (_, e))| e.center().1).collect();
     let items: Vec<Item> = els.iter().map(|(_, e)| e.clone()).collect();
     let mut hits: Vec<usize> = (0..els.len()).filter(|i| any(want, &els[*i..*i + 1])).collect();
     // 화면 아래에 걸쳐 옆의 글이 잘렸을 수 있는 것은 더 밀고 나서 본다
     hits.retain(|i| { let e = &items[*i]; e.center().1 + (e.at[3] - e.at[1]) * 2 < tall });
+    if !below.is_empty() { hits.retain(|i| tops.iter().any(|t| (1..=tall * *within as i32 / 100).contains(&(items[*i].center().1 - t)))); }
     hits.sort_by_key(|i| (items[*i].at[1], items[*i].at[0]));
     hits.into_iter().find(|i| {
         let row = beside(&items, &items[*i]);
@@ -654,7 +668,9 @@ impl Worker {
         // 우리가 누른 것으로는 홈 화면에 가지 않는다
         if at != home && at.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
         // 다른 앱으로 넘어갔어도 「뒤로」로 나온다. 브라우저는 그때 이번에 열린 탭을 닫는다
+        let t = Instant::now();
         for _ in 0..if at == home { 1 } else { BACKS } {
+            if t.elapsed() > LEAVING { break; }
             self.droid_key("back")?;
             if at == home { break; }
             at = self.droid_left(&at)?;
@@ -667,24 +683,31 @@ impl Worker {
     }
 
     /// `each`에 맞는 것 가운데 아직 안 누른 맨 위의 것을 누른다. 안 보이면 아래로 밀며 찾고, 끝까지 없으면 None.
-    pub(super) fn droid_next(&mut self, s: &Step, spec: &str, home: &str, done: &mut Vec<Vec<String>>) -> R<Option<String>> {
+    pub(super) fn droid_next(&mut self, s: &Step, spec: &str, home: &str, done: &mut Vec<Done>) -> R<Option<String>> {
         let pick = |l: &str| replay::element(l).ok_or_else(|| format!("look에 보이는 줄을 적으세요: {l}"));
         let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
-        let (want, only, not, on) = (pick(spec)?, picks(&s.beside)?, picks(&s.except)?, picks(&s.on)?);
+        let on = picks(&s.on)?;
+        let row = Row { want: pick(spec)?, only: picks(&s.beside)?, not: picks(&s.except)?, below: picks(&s.below)?, within: s.within.unwrap_or(100) };
+        // 방금 하고 온 것이 끝났는지는 돌아온 그 자리에서만 안다
+        let over = std::cell::Cell::new(false);
         // 더 밀리지 않은 때
         let mut last: Option<Instant> = None;
         for n in 0..SCREENS {
             let tall = self.me.mob.now.tall;
             let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
                 if !on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
-                next_of(els, &want, &only, &not, done, tall).ok_or_else(|| "없음".to_string())
+                if n == 0 && done.last().is_some_and(|d| is_over(els, &row.want, d, tall)) { over.set(true); }
+                let skip: Vec<&[String]> = done.iter().enumerate().filter(|(i, d)| !d.over && !(over.get() && i + 1 == done.len())).map(|(_, d)| &d.names[..]).collect();
+                next_of(els, &row, &skip, tall).ok_or_else(|| "없음".to_string())
             };
-            match self.droid_settled(last.map_or(Duration::ZERO, |t| FILLING.saturating_sub(t.elapsed())), &[], choose) {
+            let found = self.droid_settled(last.map_or(Duration::ZERO, |t| FILLING.saturating_sub(t.elapsed())), &[], choose);
+            if n == 0 && let Some(d) = done.last_mut() { d.over |= over.get(); }
+            match found {
                 Ok(e) => {
-                    let name = beside(&self.me.mob.now.items, &e);
+                    let (name, y) = (beside(&self.me.mob.now.items, &e), e.center().1);
                     let r = self.droid_do(&Step { click: Some(Target::Ref(spec.into())), ..Step::default() }, On::El(Box::new(e)));
                     if let Err(e) = r { return Err(match self.wanted.take() { Some(c) => format!("승인이 필요한 \"{}\" 앞에서 멈춤. repeat 밖에서 따로 하세요", c.what), None => e }); }
-                    done.push(name.clone());
+                    done.push(Done { names: name.clone(), y, over: false });
                     return Ok(Some(name.join(" ")));
                 }
                 Err(e) if e == "없음" => {}
@@ -1050,16 +1073,27 @@ mod tests {
         let p = |s: &str| vec![Pick::parse(s).unwrap()];
         let (a, b) = (shown("cart"), shown("cart2"));
         let want = p("text \"*원\"");
-        let next = |els: &[(u32, Item)], only: &[Pick], not: &[Pick], done: &[Vec<String>], tall| next_of(els, &want[0], only, not, done, tall).map(|i| els[i].1.name.clone());
+        let row = |only: &[Pick], not: &[Pick], below: &[Pick], within| Row { want: want[0].clone(), only: only.to_vec(), not: not.to_vec(), below: below.to_vec(), within };
+        let next = |els: &[(u32, Item)], only: &[Pick], not: &[Pick], done: &[&[String]], tall| next_of(els, &row(only, not, &[], 100), done, tall).map(|i| els[i].1.name.clone());
         let (visit, game) = (p("text \"값이 내렸어요\""), p("text \"단추 세트\""));
         assert_eq!(next(&a, &[], &[], &[], 2316).as_deref(), Some("700원"));
         assert_eq!(next(&a, &visit, &[], &[], 2316).as_deref(), Some("100원"));
         assert_eq!(next(&a, &visit, &game, &[], 2316).as_deref(), Some("200원"));
         // 화면이 거기서 잘렸으면 아직 누르지 않는다
         assert_eq!(next(&a, &visit, &game, &[], 1930), None);
-        let done = vec![vec!["값이 내렸어요".to_string(), "반값 사과 상자".into(), "200원".into()]];
+        let names = ["값이 내렸어요".to_string(), "반값 사과 상자".into(), "200원".into()];
+        let done = [&names[..]];
         assert_eq!(next(&a, &visit, &game, &done, 2316), None);
         assert_eq!(next(&b, &visit, &game, &done, 2316).as_deref(), Some("300원"));
+        // 정한 줄 아래, 정한 만큼 안에 있는 것만
+        let under = |within| next_of(&a, &row(&visit, &[], &game, within), &[], 2316).map(|i| a[i].1.name.clone());
+        assert_eq!((under(10), under(40).as_deref()), (None, Some("200원")));
+        assert_eq!(next_of(&b, &row(&visit, &[], &game, 100), &[], 2316), None);
+        // 돌아온 자리에 단추가 그대로면 아직이고, 단추만 없어졌으면 끝난 것이다. 자리가 다르면 모른다
+        let y = a.iter().find(|(_, e)| e.name == "200원").unwrap().1.center().1;
+        let d = |y| Done { names: names.to_vec(), y, over: false };
+        let gone: Vec<(u32, Item)> = a.iter().filter(|(_, e)| e.name != "200원").cloned().collect();
+        assert!(!is_over(&a, &want[0], &d(y), 2316) && is_over(&gone, &want[0], &d(y), 2316) && !is_over(&gone, &want[0], &d(y - 600), 2316) && !is_over(&b, &want[0], &d(y), 2316));
         let of = |v: &[(u32, Item)]| v.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>();
         assert!(moved(&of(&a), &of(&b), &[1], true) && !moved(&of(&b), &of(&b), &[1], true) && !moved(&of(&a), &of(&a), &[1], false));
     }

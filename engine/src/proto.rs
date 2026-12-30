@@ -111,6 +111,12 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub beside: Option<Lines>,
     /// each 가운데 그것이나 그 옆이 이 줄이면 뺀다
     #[serde(skip_serializing_if = "Option::is_none")] pub except: Option<Lines>,
+    /// each 가운데 이 줄보다 아래에 있는 것만. within과 함께
+    #[serde(skip_serializing_if = "Option::is_none")] pub below: Option<Lines>,
+    /// below에서 화면 높이의 이만큼(%) 안에 있는 것만
+    #[serde(skip_serializing_if = "Option::is_none")] pub within: Option<u32>,
+    /// 돌아왔는데 on의 화면이 아닐 때 다시 들어가는 단계들. 저마다 if로 제 화면에서만 하게 적는다
+    #[serde(skip_serializing_if = "Option::is_none")] pub via: Option<Vec<Step>>,
     /// 이 줄이 보이는 화면에서만 누른다. 아니면 돌아오고, 못 돌아오면 멈춘다
     #[serde(skip_serializing_if = "Option::is_none")] pub on: Option<Lines>,
     /// 보이면 눌러서 닫을 것
@@ -173,15 +179,20 @@ impl Step {
         if far(&self.by) || self.by.is_some() && (self.drag.is_none() || self.to.is_some()) { return Err("by는 drag에 to 대신 [가로 %, 세로 %]. -100부터 100까지".into()); }
         if self.r#else.is_some() && self.wait_for.is_none() { return Err("else는 wait_for와 함께 씀".into()); }
         let Some(inner) = &self.repeat else {
-            let only = self.each.is_some() || self.max.is_some() || [&self.beside, &self.except, &self.on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
-            return if only { Err("each beside except on clear until max는 repeat에만 씀".into()) } else { Ok(v) };
+            let only = self.each.is_some() || self.max.is_some() || self.within.is_some() || self.via.is_some() || [&self.beside, &self.except, &self.below, &self.on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
+            return if only { Err("each beside except below within via on clear until max는 repeat에만 씀".into()) } else { Ok(v) };
         };
         if inner.iter().any(|s| s.repeat.is_some()) { return Err("repeat 안에 repeat를 넣을 수 없음".into()); }
         for (i, s) in inner.iter().enumerate() { s.verb().map_err(|e| format!("repeat의 {}번째: {e}", i + 1))?; }
         if self.each.is_none() && inner.is_empty() { return Err("되풀이할 단계가 없음".into()); }
         // 무엇이 있는 화면에서 누를지 모르면 엉뚱한 화면의 같은 글도 누른다
         if self.each.is_some() && self.on.is_none() { return Err("each에는 on이 필요함: 그 화면에 늘 보이는 줄".into()); }
-        if self.each.is_none() && (self.beside.is_some() || self.except.is_some()) { return Err("beside와 except는 each와 함께 씀".into()); }
+        if self.each.is_none() && (self.beside.is_some() || self.except.is_some() || self.below.is_some() || self.via.is_some()) { return Err("beside except below via는 each와 함께 씀".into()); }
+        if self.below.is_some() != self.within.is_some() || self.within.is_some_and(|n| n == 0 || n > 100) { return Err("below와 within(화면 높이의 1~100%)은 함께 씀".into()); }
+        for (i, s) in self.via.iter().flatten().enumerate() {
+            if s.repeat.is_some() || s.r#if.is_none() { return Err(format!("via의 {}번째: if를 적은 단계만. repeat는 넣을 수 없음", i + 1)); }
+            s.verb().map_err(|e| format!("via의 {}번째: {e}", i + 1))?;
+        }
         if self.max.is_some_and(|n| n == 0 || n > MAX_ROUNDS) { return Err(format!("max는 1부터 {MAX_ROUNDS}까지")); }
         Ok(v)
     }
@@ -221,7 +232,10 @@ mod tests {
         let ok = |s: &str| serde_json::from_str::<Step>(s).unwrap().verb();
         assert_eq!(ok(r#"{"repeat":[{"click":"button \"닫기\"","if":"button \"닫기\""}],"until":["text \"a\"","text \"b\""],"max":3}"#), Ok("repeat"));
         assert_eq!(ok(r#"{"each":"text \"*원\"","on":"text \"a\"","beside":"text \"b\"","repeat":[{"wait":10}]}"#), Ok("repeat"));
+        assert_eq!(ok(r#"{"each":"text \"a\"","on":"text \"b\"","below":"text \"c\"","within":30,"via":[{"click":"text \"d\"","if":"text \"d\""}],"repeat":[]}"#), Ok("repeat"));
         for (s, why) in [
+            (r#"{"each":"text \"a\"","on":"text \"b\"","below":"text \"c\"","repeat":[]}"#, "함께 씀"),
+            (r#"{"each":"text \"a\"","on":"text \"b\"","via":[{"click":"text \"d\""}],"repeat":[]}"#, "via의 1번째"),
             (r#"{"click":"e1","until":"text \"a\""}"#, "repeat에만"),
             (r#"{"each":"text \"*원\"","repeat":[]}"#, "on이 필요"),
             (r#"{"repeat":[{"repeat":[{"wait":1}]}]}"#, "repeat 안에"),

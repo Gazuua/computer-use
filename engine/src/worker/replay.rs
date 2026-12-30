@@ -11,7 +11,7 @@ pub(super) const HOPELESS: Duration = Duration::from_secs(2);
 /// 건너뛴 까닭
 pub(super) const HERE: &str = "이미 있어 건너뜀";
 pub(super) const LATE: &str = "기다려도 나타나지 않음";
-const NONE: &str = "없어서 건너뜀";
+pub(super) const NONE: &str = "없어서 건너뜀";
 /// 적어 두는 단계 수
 const KEEP: usize = 60;
 
@@ -118,6 +118,12 @@ impl Worker {
         if self.lane == Lane::Phone && let Some(all) = l.all().iter().map(|s| element(s)).collect::<Option<Vec<_>>>() { return self.droid_any(&all); }
         for s in l.all() { if self.there(s, within)? { return Ok(true); } }
         Ok(false)
+    }
+
+    /// 지금 보이는지만 보고 기다리지 않는다. 되풀이하며 다시 볼 것에 쓴다.
+    pub(super) fn any_now(&mut self, l: &Lines, within: &Option<String>) -> R<bool> {
+        if self.lane == Lane::Phone && let Some(all) = l.all().iter().map(|s| element(s)).collect::<Option<Vec<_>>>() { return self.droid_glimpse(|els| all.iter().any(|p| droid::any(p, els))); }
+        self.any_there(l, within)
     }
 
     /// `if`와 `unless`를 보고 한다.

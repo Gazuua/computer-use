@@ -23,14 +23,23 @@ const LANDING: Duration = Duration::from_secs(3);
 pub(super) struct Look { pub at: Instant, pub who: String, pub pkg: String, pub els: Els, pub pic: Option<(Arc<Pic>, f64)> }
 
 impl Look {
-    /// 글과 자리가 그대로인지. 사진에서 읽는 앱은 글이 읽을 때마다 조금씩 달라 사진끼리 견준다.
+    /// 글과 자리가 그대로인지. 사진에서 읽는 앱은 사진이 그대로이거나, 그림은 움직여도 글이 그대로면 된다.
     fn same(&self, o: &Look) -> bool {
         self.pkg == o.pkg && match (&self.pic, &o.pic) {
-            (Some((a, _)), Some((b, _))) => a.still(b),
+            (Some((a, _)), Some((b, _))) => a.still(b) || same_words(&self.els, &o.els),
             (None, None) => self.els.len() == o.els.len() && self.els.iter().zip(&o.els).all(|(a, b)| a.0 == b.0 && a.1.line == b.1.line && a.1.at == b.1.at),
             _ => false,
         }
     }
+}
+
+/// 사진에서 읽은 글이 제자리에 그대로인지. 읽을 때마다 한둘은 다르게 읽히고, 잠깐 떴다 지는 글도 있다.
+fn same_words(a: &Els, b: &Els) -> bool {
+    let words = |v: &Els| v.iter().map(|(_, e)| e).filter(|e| e.kind == "text" && e.name.chars().count() > 1).cloned().collect::<Vec<Item>>();
+    let (a, b) = (words(a), words(b));
+    let n = a.len().max(b.len());
+    let kept = a.iter().filter(|x| b.iter().any(|y| (x.at[0] - y.at[0]).abs() <= 8 && (x.at[1] - y.at[1]).abs() <= 8 && (x.name == y.name || crate::eye::alike(&x.name, &y.name)))).count();
+    n >= 4 && kept + 1 + n / 10 >= n
 }
 
 /// 마지막으로 한 일과 그 직전의 화면. `slow`면 답이 늦을 수 있는 것(누르기 · 뒤로 · 열기)이다.
@@ -73,7 +82,7 @@ impl Ready {
             && was.is_some_and(|w| now.els.len() * 2 < w.els.len() && now.els.iter().all(|(n, _)| w.els.iter().any(|(m, _)| m == n)));
         let calm = match (&self.last, &now.pic) {
             _ if quiet => true,
-            (Some(Look { pic: Some((a, _)), pkg, .. }), Some((b, _))) => self.rest.see(a, b) && *pkg == now.pkg,
+            (Some(w), Some((b, _))) if w.pic.is_some() => w.pic.as_ref().is_some_and(|(a, _)| self.rest.see(a, b)) && w.pkg == now.pkg || w.same(&now),
             (Some(w), _) => w.same(&now),
             (None, _) => false,
         };
@@ -140,6 +149,9 @@ impl Worker {
             els = self.droid_read(false)?;
         }
     }
+
+    /// 이 가운데 하나라도 지금 보이는지. 안 보여도 기다리지 않는다. 곧 다시 볼 것에만 쓴다.
+    pub(super) fn droid_glimpse(&mut self, see: impl Fn(&Els) -> bool) -> R<bool> { Ok(see(&self.droid_now()?)) }
 
     /// 다시 읽기 전에 잠깐. 안드로이드는 0.3초 안에 또 찍지 못하게 한다.
     fn droid_rest(&mut self) -> R<()> { halted()?; sleep(if self.droid_screen().photo { 200 } else { 80 }); Ok(()) }
@@ -235,6 +247,20 @@ mod tests {
         ago(&mut r, 2000);
         r.see(look("a", &["머리"]), true);
         assert!(r.sure(), "기다려도 오지 않으면 그것이 다다");
+    }
+
+    #[test]
+    fn pictures_may_move_while_the_words_stay() {
+        let at = |v: &[(&str, i32)]| v.iter().map(|(n, y)| (0, Item { kind: "text", name: n.to_string(), at: [0, *y, 100, y + 40], ..Item::default() })).collect::<Els>();
+        let page = [("할 일 보기", 100), ("여섯째 상자", 900), ("열쇠 쓰기", 1200), ("문 두드리기", 1200), ("0개 남음", 1300)];
+        assert!(same_words(&at(&page), &at(&page)));
+        // 잠깐 뜬 글 하나는 괜찮다
+        assert!(same_words(&at(&page), &at(&[&page[..], &[("받았어요", 1700)]].concat())));
+        // 밀리는 중이거나 다른 화면
+        assert!(!same_words(&at(&page), &at(&page.map(|(n, y)| (n, y - 60)))));
+        assert!(!same_words(&at(&page), &at(&[("할 일 보기", 100), ("하고 받기", 700), ("열쇠 1개", 900), ("열쇠 1개", 1000)])));
+        // 글이 몇 없으면 모른다
+        assert!(!same_words(&at(&page[..2]), &at(&page[..2])));
     }
 
     #[test]

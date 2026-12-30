@@ -31,7 +31,7 @@ const news = (name) => until(async () => (await board()).recent?.find((r) => r.w
 const HOME = 'com.sec.android.app.launcher', PIC = (n) => fs.readFileSync(path.join(import.meta.dirname, `pics/${n}.jpg`));
 const world = {
   apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
-  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0,
+  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0, left: [],
   cards() {
     const card = (n, x) => ({ i: 100 + this.apps.indexOf(n), p: 0, c: 'FrameLayout', d: n, b: [x, 400, x + 600, 1500], f: 'ci' }), far = { i: 90, p: 0, c: 'FrameLayout', v: 'taskView', b: [0, 500, 60, 1400], f: 'ci' };
     const at = (k) => this.apps[this.view + k];
@@ -66,10 +66,10 @@ const world = {
     if (j.op === 'key' && j.key === 'recents' && this.view >= 0) { this.front(this.apps[0], 'com.shop.test'); return null; } // 두 번 누르면 앞의 앱으로
     if (j.op === 'key' && j.key === 'recents') { this.view = this.apps.length ? 0 : -1; return null; }
     if (j.op === 'key' && j.key === 'back') { if (this.deaf-- <= 0) this.view = -1; return null; }
-    if (j.op === 'key' && j.key === 'home') { this.homes++; this.pkg = HOME; this.view = -1; this.broken--; return null; }
+    if (j.op === 'key' && j.key === 'home') { this.homes++; this.left.push(Date.now()); this.pkg = HOME; this.view = -1; this.broken--; return null; }
     return null;
   },
-  clear() { Object.assign(this, { apps: ['메모', '메시지', '지도'], view: -1, pkg: HOME, opened: [], pressed: [], homes: 0, broken: 0, leave: false, locked: false, paused: false, pic: false, shots: 0 }); },
+  clear() { Object.assign(this, { apps: ['메모', '메시지', '지도'], view: -1, pkg: HOME, opened: [], pressed: [], homes: 0, left: [], broken: 0, leave: false, locked: false, paused: false, pic: false, shots: 0 }); },
 };
 const put = (name, s) => fs.writeFileSync(path.join(saved, `${name}.json`), JSON.stringify(s));
 /** 지금 바로 할 차례인 일정 하나만 둔다 */
@@ -241,6 +241,8 @@ try {
   let t = Date.now();
   await pc('approve', c.code, '응 시작해'); n = await news('또');
   check('승인한 직후면 쓰던 앱에서도 시작하고, 안 되면 바로 한 번 더', n?.ok && world.opened.join() === '가게,가게' && Date.now() - t < 600 * UNIT, [n, world.opened, Date.now() - t]);
+  // 홈으로: 시작 · 막힘 · 다시 시작 · 끝
+  check('방금 폰을 쓴 것이 우리면 기다리지 않음', world.left[2] - world.left[1] < 40 * UNIT, world.left.map((x) => x - world.left[0]));
 
   world.clear();
   plan('싫음', { ask: true, run: ['하나'] });

@@ -218,7 +218,7 @@ impl Clock {
                     continue;
                 }
                 let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
-                if let Err((e, wait)) = self.ready(phone, t.yes) {
+                if let Err((e, wait)) = self.ready(phone, t.yes, p.ask && t.tried > 0) {
                     asleep |= wait == Wait::Asleep;
                     // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
                     if wait != Wait::You { t.held = None; }
@@ -244,8 +244,8 @@ impl Clock {
         asleep
     }
 
-    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지. `yes`는 승인받은 때.
-    fn ready(&self, phone: bool, yes: Option<Instant>) -> Result<(), (String, Wait)> {
+    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지. `yes`는 승인받은 때. `again`이면 방금 안 된 것을 바로 다시 하는 것이라, 폰을 쓰던 것은 우리다.
+    fn ready(&self, phone: bool, yes: Option<Instant>, again: bool) -> Result<(), (String, Wait)> {
         let no = |t: &str| Err((t.to_string(), Wait::Soon));
         let you = |t: &str| Err((t.to_string(), Wait::You));
         if STOP.load(Ordering::SeqCst) { return you("엔진이 정지돼 있음"); }
@@ -253,7 +253,7 @@ impl Clock {
         // 기다리던 승인은 같은 곳에서 다른 조작을 하면 취소된다
         if self.desk.asking(if phone { Lane::Phone } else { Lane::Pc }) { return you("다른 승인을 기다리는 중"); }
         if !phone { return if win::locked() { no("PC가 잠겨 있음") } else { Ok(()) }; }
-        if self.droid.idle() < self.unit * 60 { return no("폰에서 다른 일을 하는 중"); }
+        if !again && self.droid.idle() < self.unit * 60 { return no("폰에서 다른 일을 하는 중"); }
         let v = match self.droid.try_call("state", serde_json::json!({}), Duration::from_secs(4)) {
             None => return no("폰에서 다른 일을 하는 중"),
             Some(Err(_)) => return Err(("폰이 연결돼 있지 않음".into(), Wait::Asleep)),

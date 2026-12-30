@@ -28,7 +28,7 @@ fn tools() -> Value {
     let on = json!({ "description": "요소 번호(\"e12\", 폰은 \"p12\"), look에 보이는 줄(button \"전송\"), 탭 번호(\"t1\", scroll만), 또는 shot 그림의 좌표 [x, y] (in 필요)", "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }] });
     let text = |d: &str| json!({ "type": "string", "description": d });
     let many = |d: &str| json!({ "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }], "description": d });
-    let step = json!({
+    let mut step = json!({
         "type": "object", "additionalProperties": false,
         "description": "동작 하나와 거기 딸린 값",
         "properties": {
@@ -60,6 +60,11 @@ fn tools() -> Value {
             "mouse": { "type": "boolean", "description": "앞에 두고 진짜 마우스·키보드로. 그냥 해서 안 될 때만" },
         },
     });
+    // 위에 다 적으면 json!의 한도를 넘는다
+    let more = &mut step["properties"];
+    more["below"] = many("each 가운데 이 줄보다 아래, within(화면 높이의 %) 안에 있는 것만");
+    more["within"] = json!({ "type": "integer", "description": "below와 함께" });
+    more["via"] = json!({ "type": "array", "items": { "type": "object" }, "description": "each에서 돌아왔는데 on의 화면이 아닐 때 다시 들어가는 단계들. 저마다 if가 꼭 필요함" });
     let tool = |name: &str, about: &str, props: Value, need: Value, reads: bool| json!({
         "name": name, "description": about,
         "inputSchema": { "type": "object", "properties": props, "required": need, "additionalProperties": false },

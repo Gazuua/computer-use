@@ -1,12 +1,12 @@
 // 폰 조작 시험: 시험용 엔진 · 중계 · 가짜 폰(fake-phone.mjs). 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
-// node tools/test-droid.mjs [묶음 …]   묶음(base photo walk round)마다 제 엔진과 가짜 폰으로 나란히 돈다. 안 적으면 모두
+// node tools/test-droid.mjs [묶음 …]   묶음(base photo walk round late)마다 제 엔진과 가짜 폰으로 나란히 돈다. 안 적으면 모두
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Phone, poster } from './fake-phone.mjs';
 
-const PARTS = ['base', 'photo', 'walk', 'round'], asked = process.argv.slice(2), part = asked[0] === '--part' ? asked[1] : '';
+const PARTS = ['base', 'photo', 'walk', 'round', 'late'], asked = process.argv.slice(2), part = asked[0] === '--part' ? asked[1] : '';
 if (!part) {
   const list = asked.length ? asked : PARTS, odd = list.filter((n) => !PARTS.includes(n));
   if (odd.length) { console.log(`모르는 묶음: ${odd.join(' ')}. 있는 것: ${PARTS.join(' ')}`); process.exit(2); }
@@ -378,7 +378,7 @@ try {
   }
 
   // 되풀이: 목록의 것을 하나씩 눌러 들어갔다 나온다
-  if (part === 'walk' || part === 'round') {
+  if (['walk', 'round', 'late'].includes(part)) {
   let o;
   const me = await paired();
   const walk = { each: 'text "*원"', beside: 'text "값이 내렸어요"', except: 'text "단추 세트"', on: 'text "장보기 목록"', clear: 'text "확인"', repeat: [{ wait: 50 }] };
@@ -411,7 +411,7 @@ try {
   check('받을 것만 하나씩 들어갔다 나옴', at.got.join() === 'apple,bag' && at.taps.join() === 'apple,ok,bag' && at.backs === 2 && at.opened === 0 && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
   world.bank = 'cart2'; at = { ...trip(), stay: true }; await pc('look', 'phone');
   o = await did(walk);
-  check('뒤로가 안 먹는 앱에서는 하던 앱을 열어 돌아옴', at.taps.join() === 'bag' && at.backs === 3 && at.opened === 1 && o.includes('1개'), JSON.stringify(at) + o);
+  check('뒤로가 안 먹는 앱에서는 하던 앱을 열어 돌아옴', at.taps.join() === 'bag' && at.backs >= 2 && at.backs <= 3 && at.opened === 1 && o.includes('1개'), JSON.stringify(at) + o);
   // 다른 앱이 뜨는 동안에는 앞에 있는 앱의 이름이 비어 있고, 그때의 「뒤로」는 하던 앱이 받는다
   let blur = 0, lost = 0;
   world.tour = (j) => {
@@ -448,7 +448,17 @@ try {
   world.bank = 'cart'; at = trip();
   o = await did(walk);
   check('목록을 지나쳐 on이 안 보이면 끝으로 봄', at.taps.join() === 'apple,ok,bag' && world.bank === 'visit' && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
-  } else {
+  } else if (part === 'round') {
+  // 한 걸음 돌아왔더니 목록이 아니라 앱의 첫 화면이다. 거기서 또 「뒤로」를 누르면 앱에서 나간다
+  world.tour = (j) => {
+    if (j.op === 'key' && world.bank === 'visit') { at.backs++; world.bank = 'home'; return null; }
+    if (j.op === 'key' && world.bank === 'home') { at.backs++; at.away = 'com.sec.android.app.launcher'; return null; }
+    if (j.op === 'touch' && world.bank === 'home') { at.taps.push('in'); world.bank = 'got'; return null; }
+    return flat(j);
+  };
+  world.bank = 'cart'; at = trip(); await pc('look', 'phone');
+  o = await did({ ...walk, via: [{ click: 'text "가져오기"', if: 'text "가져오기"', unless: 'text "장보기 목록"' }] });
+  check('앱의 첫 화면까지 나왔으면 아는 길로 다시 들어감', at.got.join() === 'apple,bag' && at.taps.join() === 'apple,in,ok,bag' && !at.away && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
   world.tour = (j) => { if (j.op === 'key' && world.bank === 'visit') return null; return flat(j); };
   world.bank = 'cart'; at = trip(); await pc('look', 'phone');
   o = await did(walk);
@@ -474,6 +484,8 @@ try {
   o = await did({ repeat: [{ click: 'text "이체하기"' }], max: 3 });
   check('되풀이 안에서 승인이 필요하면 누르지 않고 멈춤', !at.taps.length && o.includes('승인이 필요한') && !/\[\w{4}\]/.test(o), JSON.stringify(at) + o);
 
+  } else {
+  world.bank = 'home';
   // 누를 것을 찾은 다음에야 뜨는 창 (앱을 그날 처음 열면 나오는 광고)
   const late = { reads: 0, shut: 0, in: false }, node = (i, t, y) => ({ i, p: 1, c: 'Button', t, b: [0, y, 1000, y + 90], f: 'c' });
   world.tour = (j) => {
@@ -488,6 +500,37 @@ try {
   const t3 = Date.now();
   o = await did({ repeat: [{ click: 'button "행사 보기"', if: 'button "행사 보기"' }, { wait: 50 }], clear: 'button "닫기"', until: 'button "응모하기"', max: 4, wait: 1000 });
   check('찾는 동안 늦게 뜬 창도 닫고 누름', late.in && late.shut === 1 && o.includes('번 하고 끝남') && Date.now() - t3 < 5000, JSON.stringify(late) + o);
+  world.tour = null;
+
+  // 줄마다 단추가 있는 목록. 하고 오면 단추가 「참여 완료」로 바뀐다
+  const list = { rows: [], in: 0, went: [] };
+  const line = (i, t, x, y, f = '') => ({ i, p: 1, c: f ? 'Button' : 'TextView', t, b: [x, y, x + 300, y + 60], f });
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, ...(list.in ? [line(90, '상품 안내', 0, 300)] : [line(2, '오늘의 목록', 0, 50), ...list.rows.flatMap((r, k) => [line(10 + k * 2, r, 0, 300 + k * 200), line(11 + k * 2, list.went.includes(k) ? '참여 완료' : '2원', 600, 300 + k * 200, 'c')])])] };
+    if (j.op === 'act') { const k = (j.node - 11) / 2; list.went.push(k); list.in = 1; return null; }
+    if (j.op === 'key') { list.in = 0; return null; }
+    if (j.op === 'scroll') return 0;
+  };
+  const visit = { each: 'button "2원"', on: 'text "오늘의 목록"', repeat: [{ wait: 50 }] };
+  list.rows = ['오늘의 특가', '할인 쿠폰', '오늘의 특가']; await pc('look', 'phone'); await sleep(400);
+  o = await did(visit);
+  check('이름이 같아도 다른 것이면 마저 누름', list.went.join() === '0,1,2' && o.includes('3개'), JSON.stringify(list) + o);
+  Object.assign(list, { rows: ['광고 보기', '첫째', '둘째', '셋째'], went: [], in: 0 }); await pc('look', 'phone'); await sleep(400);
+  o = await did({ ...visit, below: 'text "광고 보기"', within: 25 });
+  check('정한 줄 아래 그만큼만 누름', list.went.join() === '1,2' && o.includes('2개'), JSON.stringify(list) + o);
+  o = await did({ ...visit, below: 'text "광고 보기"', within: 25 });
+  check('다시 돌려도 그 아래 것까지 내려가지 않음', list.went.join() === '1,2' && o.includes('더 없음'), JSON.stringify(list) + o);
+  // 여러 번 이어 뜨는 창
+  const chain = ['선물 열기', '하나만 받을래요', '새 상자 받기', '나중에', '시작!']; let link = 0;
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, link < chain.length ? node(200 + link, chain[link], 1500) : node(2, '첫 화면', 900)] };
+    if (j.op === 'act') { if (j.node >= 200) link++; return null; }
+  };
+  await pc('look', 'phone'); await sleep(400);
+  o = await did({ repeat: [{ wait: 50 }], clear: chain.map((c) => `button "${c}"`), until: 'button "첫 화면"', max: 1, wait: 1000 });
+  check('이어 뜨는 창을 차례로 닫음', link === 5 && o.includes('번 하고 끝남'), link + o);
   world.tour = null;
 
   // 누른 뒤 새 화면이 늦게 온다. 그동안은 앞의 화면이 그대로 보인다
