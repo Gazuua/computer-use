@@ -100,7 +100,7 @@ impl Worker {
         }
     }
 
-    /// 지금 보이는지만 본다. 기다리지 않는다.
+    /// 지금 보이는지만 본다. 폰은 화면이 준비된 다음에야 없다고 한다 (ready.rs).
     fn there(&mut self, spec: &str, within: &Option<String>) -> R<bool> {
         let p = Pick::parse(spec).ok_or_else(|| format!("조건에는 look에 보이는 줄을 적으세요: {spec}"))?;
         if self.lane == Lane::Phone || p.is_phone() { return self.droid_there(&p); }

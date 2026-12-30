@@ -23,7 +23,7 @@ fn same(a: &str, b: &str) -> bool {
 impl Worker {
     /// 화면에 보이는 앱 카드. 이름이 안 읽히는 먼 것은 넘기면 읽힌다.
     fn cards(&mut self) -> R<Vec<Item>> {
-        self.droid_calm_look()?;
+        self.droid_ready()?;
         let (_, tall) = self.droid_size();
         Ok(self.droid_items().iter().filter(|e| e.kind == "item" && !e.photo && !e.name.is_empty() && e.at[3] - e.at[1] > tall / 4).cloned().collect())
     }
@@ -31,7 +31,7 @@ impl Worker {
     /// 최근 앱을 연다. 카드가 나타날 때까지 잠깐 기다린다. 끝까지 없으면 빈 목록.
     fn recents(&mut self) -> R<Vec<Item>> {
         // 이미 떠 있는데 또 누르면 앞에 쓰던 앱으로 넘어간다. 홈으로 나갔다가 연다
-        if self.droid_front()?.contains("launcher") && self.cards().is_ok_and(|v| !v.is_empty()) { self.droid_key("home")?; self.droid_calm_look()?; }
+        if self.droid_front()?.contains("launcher") && self.cards().is_ok_and(|v| !v.is_empty()) { self.droid_key("home")?; self.droid_ready()?; }
         self.droid_key("recents")?;
         let t = Instant::now();
         loop {

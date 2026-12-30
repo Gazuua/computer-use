@@ -4,6 +4,7 @@ mod consent;
 mod droid;
 mod hand;
 mod photo;
+mod ready;
 mod replay;
 mod rounds;
 mod tidy;
@@ -417,7 +418,7 @@ impl Worker {
         let skip = brief && ok && (pc.is_none() || self.me.web.cur.is_none());
         match &pc {
             Some((user, busy, before)) => { if !skip { out.extend(self.changes(before, ok)); } self.give_back(*user, *busy, before); }
-            None => if !skip { out.extend(self.droid_changes(ok, steps.last())) },
+            None => if !skip { out.extend(self.droid_changes(ok)) },
         }
         out.push(format!("({acted}ms + 확인 {}ms)", t.elapsed().as_millis() - acted));
         Response { ok, text: out.join("\n"), bytes: 0 }

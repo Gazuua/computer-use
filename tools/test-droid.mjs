@@ -1,14 +1,26 @@
 // 폰 조작 시험: 시험용 엔진 · 중계 · 가짜 폰(fake-phone.mjs). 설치된 엔진도 진짜 폰도 건드리지 않는다. 창을 띄우지 않는다.
-// node tools/test-droid.mjs
+// node tools/test-droid.mjs [묶음 …]   묶음(base photo walk round)마다 제 엔진과 가짜 폰으로 나란히 돈다. 안 적으면 모두
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Phone, poster } from './fake-phone.mjs';
 
+const PARTS = ['base', 'photo', 'walk', 'round'], asked = process.argv.slice(2), part = asked[0] === '--part' ? asked[1] : '';
+if (!part) {
+  const list = asked.length ? asked : PARTS, odd = list.filter((n) => !PARTS.includes(n));
+  if (odd.length) { console.log(`모르는 묶음: ${odd.join(' ')}. 있는 것: ${PARTS.join(' ')}`); process.exit(2); }
+  const codes = await Promise.all(list.map((n) => new Promise((done) => {
+    const k = spawn(process.execPath, [import.meta.filename, '--part', n], { windowsHide: true }), t = Date.now(); let out = '';
+    k.stdout.on('data', (d) => (out += d)); k.stderr.on('data', (d) => (out += d));
+    k.on('close', (code) => { console.log(`${out.trim()}\n-- ${n} ${((Date.now() - t) / 1000).toFixed(1)}초`); done(code ?? 1); });
+  })));
+  process.exit(codes.some(Boolean) ? 1 : 0);
+}
+
 const bin = path.resolve(import.meta.dirname, '../engine/target/release'), pics = path.join(import.meta.dirname, 'pics');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-droid-'));
-const PIPE = '\\\\.\\pipe\\pc-engine-droid', PORT = 7943, HOST = `test.invalid:${PORT}`, LOGIN = 'me@test.invalid';
+const PIPE = '\\\\.\\pipe\\pc-engine-droid-' + part, PORT = 7950 + PARTS.indexOf(part), HOST = `test.invalid:${PORT}`, LOGIN = 'me@test.invalid';
 const env = { ...process.env, PC_PIPE: PIPE, LOCALAPPDATA: tmp, PC_SAVED: path.join(tmp, 'saved'), PC_COMMANDS: path.join(tmp, 'commands') };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let bad = 0;
@@ -97,6 +109,12 @@ try {
   for (let i = 0; i < 40 && (await pc('status')).code; i++) await sleep(100); if ((await pc('status')).code) throw new Error('시험용 엔진이 켜지지 않음');
   for (let i = 0; i < 40 && !(await post('/api/x', Buffer.alloc(0))).status; i++) await sleep(100);
 
+  const did = async (...steps) => { world.tapped = ''; return (await pc('do', JSON.stringify(steps.map((x) => ({ in: 'phone', ...x }))))).out; };
+  const poke = async (x) => did({ click: x });
+  /** 등록을 마친 가짜 폰 */
+  const paired = async () => { const me = new Phone(post); await me.join(); fs.copyFileSync(path.join(tmp, 'pc-relay/droid.json'), file); await me.join(); me.loop(world); await sleep(200); return me; };
+
+  if (part === 'base') {
   // 등록
   const me = new Phone(post), stranger = new Phone(post);
   const n = await me.join();
@@ -311,12 +329,18 @@ try {
   m.kill();
   check('MCP로 찍으면 JPEG', mo.includes('image/jpeg') && mo.includes(JPG.toString('base64')), mo.slice(0, 300));
 
+  back.stop();
+  // 걸어 두면 폰 앱은 시킬 일이 생길 때까지 이어진 줄 모른다
+  const last = new Phone(post, me.id); await last.join();
+  const t5 = Date.now(), quick = await last.next({ about: { name: '시험 폰' } }, undefined, 0);
+  check('다시 붙은 폰의 첫 요청에는 바로 답함', quick.status === 200 && !last.open(quick.body).id && Date.now() - t5 < 1000, `${quick.status} ${Date.now() - t5}ms`);
+  }
+
   // 요소를 알려 주지 않는 앱: 사진에서 읽는다
-  {
+  if (part === 'photo') {
   let o;
+  const me = await paired();
   world.bank = 'home';
-  const did = async (...steps) => { world.tapped = ''; return (await pc('do', JSON.stringify(steps.map((x) => ({ in: 'phone', ...x }))))).out; };
-  const poke = async (x) => did({ click: x });
   o = (await pc('look', 'phone')).out;
   check('사진에서 글과 아이콘을 읽음', o.includes('[사진에서 읽음]') && o.includes('text "가져오기"') && o.includes('text "512,340원"') && o.includes('image [이름 없음: 가로 90% 세로 5%]'), o);
   const again = (await pc('look', 'phone')).out;
@@ -349,8 +373,14 @@ try {
   o = (await pc('look', 'phone')).out;
   check('찍기를 막은 앱은 까닭을 알리고 누르지 않음', o.includes('찍기를 막음') && (await poke([540, 2150])).includes('볼 수 없음') && world.sent === 1, o);
   world.black = false;
+  check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
+  me.stop();
+  }
 
   // 되풀이: 목록의 것을 하나씩 눌러 들어갔다 나온다
+  if (part === 'walk' || part === 'round') {
+  let o;
+  const me = await paired();
   const walk = { each: 'text "*원"', beside: 'text "값이 내렸어요"', except: 'text "단추 세트"', on: 'text "장보기 목록"', clear: 'text "확인"', repeat: [{ wait: 50 }] };
   const trip = () => ({ got: [], taps: [], opened: 0, backs: 0, away: '' });
   let at = trip();
@@ -372,6 +402,8 @@ try {
     if (j.op === 'key') { at.backs++; if (world.bank === 'visit') world.bank = 'got'; return null; }
     if (j.op === 'scroll') { if (world.bank === 'cart') world.bank = j.down ? 'cart2' : 'cart'; return 1; }
   };
+  const flat = world.tour;
+  if (part === 'walk') {
   world.bank = 'cart';
   const t1 = Date.now();
   o = await did(walk);
@@ -380,7 +412,6 @@ try {
   world.bank = 'cart2'; at = { ...trip(), stay: true }; await pc('look', 'phone');
   o = await did(walk);
   check('뒤로가 안 먹는 앱에서는 하던 앱을 열어 돌아옴', at.taps.join() === 'bag' && at.backs === 3 && at.opened === 1 && o.includes('1개'), JSON.stringify(at) + o);
-  const flat = world.tour;
   // 다른 앱이 뜨는 동안에는 앞에 있는 앱의 이름이 비어 있고, 그때의 「뒤로」는 하던 앱이 받는다
   let blur = 0, lost = 0;
   world.tour = (j) => {
@@ -393,6 +424,16 @@ try {
   world.bank = 'cart2'; at = trip(); await pc('look', 'phone');
   o = await did(walk);
   check('다른 앱이 뜨는 중에는 뒤로를 누르지 않고 기다림', !lost && at.backs === 1 && world.bank === 'cart2' && o.includes('1개') && o.includes('더 없음'), JSON.stringify({ ...at, lost }) + o);
+  // 「뒤로」가 늦게 듣는다. 그새 또 누르면 하던 앱이 받아 목록에서 나간다
+  let leaving = 0;
+  world.tour = (j) => {
+    if (leaving && Date.now() > leaving) { at.away = ''; leaving = 0; }
+    if (j.op === 'key' && at.away) { at.backs++; leaving ||= Date.now() + 1300; return null; }
+    return flat(j);
+  };
+  world.bank = 'cart2'; at = trip(); await pc('look', 'phone');
+  o = await did(walk);
+  check('뒤로가 늦게 들어도 한 번만 누름', at.taps.join() === 'bag' && at.backs === 1 && !at.opened && o.includes('1개') && o.includes('더 없음'), JSON.stringify(at) + o);
   // 누른 앱이 늦게 떠서, 다음 것을 찾는 중에 목록을 덮는다
   let slow = '';
   world.tour = (j) => {
@@ -407,6 +448,7 @@ try {
   world.bank = 'cart'; at = trip();
   o = await did(walk);
   check('목록을 지나쳐 on이 안 보이면 끝으로 봄', at.taps.join() === 'apple,ok,bag' && world.bank === 'visit' && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  } else {
   world.tour = (j) => { if (j.op === 'key' && world.bank === 'visit') return null; return flat(j); };
   world.bank = 'cart'; at = trip(); await pc('look', 'phone');
   o = await did(walk);
@@ -448,6 +490,22 @@ try {
   check('찾는 동안 늦게 뜬 창도 닫고 누름', late.in && late.shut === 1 && o.includes('번 하고 끝남') && Date.now() - t3 < 5000, JSON.stringify(late) + o);
   world.tour = null;
 
+  // 누른 뒤 새 화면이 늦게 온다. 그동안은 앞의 화면이 그대로 보인다
+  let came = 0, joined = 0;
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, came && Date.now() > came ? node(4, '응모하기', 900) : node(2, '행사 보기', 900)] };
+    if (j.op === 'act') { if (j.node === 2) came ||= Date.now() + 900; if (j.node === 4) joined++; return null; }
+  };
+  await pc('look', 'phone'); await sleep(400);
+  o = await did({ click: 'button "행사 보기"' }, { click: 'button "응모하기"', if: 'button "응모하기"' });
+  check('새 화면이 늦게 와도 없다고 하지 않음', joined === 1 && !o.includes('건너뜀'), joined + o);
+  await sleep(1800); // 눌러도 바뀌지 않는 화면인 것을 알 때까지
+  const t4 = Date.now();
+  o = await did({ click: 'button "행사 보기"', if: 'button "행사 보기"' });
+  check('멎은 화면에서는 바로 없다고 함', o.includes('없어서 건너뜀') && +o.match(/\((\d+)ms/)?.[1] < 500, `${Date.now() - t4} ${o}`);
+  world.tour = null;
+
   // 글자가 없는 것은 옆의 글에서 얼마 떨어졌는지로 누른다. 없으면 정해 둔 말로 멈춘다
   const hits2 = [];
   world.tour = (j) => {
@@ -475,13 +533,9 @@ try {
   check('기다리는 동안 이미 된 화면이 나타나면 건너뜀', o.includes('이미 있어 건너뜀') && +o.match(/\((\d+)ms/)[1] < 3000, o);
   check('되풀이도 저장할 모양으로 남음', (await pc('save')).out.includes('"repeat"'));
   world.bank = '';
-  check('이름은 앱마다 파일로 남음', fs.readdirSync(path.join(tmp, 'icons')).join() === 'com.bank.test.json');
   }
-  back.stop();
-  // 걸어 두면 폰 앱은 시킬 일이 생길 때까지 이어진 줄 모른다
-  const last = new Phone(post, me.id); await last.join();
-  const t5 = Date.now(), quick = await last.next({ about: { name: '시험 폰' } }, undefined, 0);
-  check('다시 붙은 폰의 첫 요청에는 바로 답함', quick.status === 200 && !last.open(quick.body).id && Date.now() - t5 < 1000, `${quick.status} ${Date.now() - t5}ms`);
+  me.stop();
+  }
 } finally {
   for (const k of kids) k.kill();
   await sleep(300);

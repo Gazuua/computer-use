@@ -1,5 +1,6 @@
 //! 조작하는 폰. 폰 앱은 화면의 요소를 그대로 보내고 시킨 것만 누른다. 무엇을 보여 주고 무엇을 승인받을지는 여기서 정한다.
 use super::photo::{NO_AS, again, call_it, mended, near, pictured, under};
+use super::ready::{FILLING, LOADING, Look, Ready};
 use super::*;
 use crate::eye::{self, Names, Pic};
 use crate::pick::Seen;
@@ -8,12 +9,10 @@ use serde_json::{Value, json};
 
 const MOVED_LINES: usize = 200;
 const TAP: u64 = 60;
-/// 비어 있는 화면이 채워지기를 기다리는 시간
-const LOADING: Duration = Duration::from_secs(2);
 const HOLD: u64 = 700;
 const LOST: &str = "화면이 바뀌어 그 요소가 없음. look을 다시 하세요";
 
-type Els = Vec<(u32, Item)>;
+pub(super) type Els = Vec<(u32, Item)>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Item {
@@ -46,7 +45,7 @@ impl Item {
 #[derive(Default)]
 pub(super) struct Screen {
     app: String,
-    pkg: String,
+    pub(super) pkg: String,
     title: String,
     keyboard: bool,
     rolls: Vec<u64>,
@@ -55,7 +54,7 @@ pub(super) struct Screen {
     wide: i32,
     tall: i32,
     /// 요소를 알려 주지 않아 사진에서 읽었다
-    photo: bool,
+    pub(super) photo: bool,
     /// 요소도 사진도 얻지 못한 까닭
     blind: Option<String>,
 }
@@ -65,13 +64,11 @@ pub(super) struct Mob {
     refs: HashMap<u64, u32>,
     els: HashMap<u32, Item>,
     /// 마지막으로 읽은 사진과, 폰 화면에 견준 크기
-    pic: Option<(Pic, f64)>,
-    /// 마지막으로 읽은 때와 읽은 세션, 읽은 것
-    read: Option<(Instant, String, Els)>,
+    pic: Option<(Arc<Pic>, f64)>,
+    /// 마지막으로 읽은 것과, 그것으로 정해도 되는지
+    pub(super) ready: Ready,
     /// 요소를 알려 준 적이 있는 앱. 비어 보이면 막 뜨는 중이다
     speaks: Option<HashSet<String>>,
-    /// 기다려도 멎지 않은 앱과 잇달아 그런 횟수. 게임은 화면이 늘 움직인다
-    restless: (String, u32),
     /// 마지막으로 정말 움직인 목록과 그 방향. None이면 손가락으로 밀어서 움직였다
     rolled: Option<(Vec<u64>, bool, Option<u64>)>,
 }
@@ -348,14 +345,15 @@ pub(super) fn says(e: &Item, low: &str) -> bool {
 }
 
 impl Worker {
-    fn droid(&mut self, op: &str, args: Value) -> R<Value> {
-        if !["tree", "state"].contains(&op) { self.mob.read = None; }
-        self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v)
+    pub(super) fn droid(&mut self, op: &str, args: Value) -> R<Value> {
+        let r = self.link_phone.call(op, args, Duration::from_secs(15)).map(|(v, _)| v);
+        if !["tree", "state"].contains(&op) { self.mob.ready.did(op); }
+        r
     }
 
     // 최근 앱 화면을 다루는 쪽(tidy.rs)이 쓴다
-    pub(super) fn droid_calm_look(&mut self) -> R<()> { self.droid_read(true).map(|_| ()) }
     pub(super) fn droid_shown(&mut self) -> &mut Screen { &mut self.me.mob.now }
+    pub(super) fn droid_screen(&self) -> &Screen { &self.me.mob.now }
     pub(super) fn droid_items(&self) -> &[Item] { &self.me.mob.now.items }
     pub(super) fn droid_size(&self) -> (i32, i32) { (self.me.mob.now.wide, self.me.mob.now.tall) }
     pub(super) fn droid_key(&mut self, key: &str) -> R<()> { self.droid("key", json!({ "key": key })).map(|_| ()) }
@@ -389,7 +387,8 @@ impl Worker {
 
     // ---- 보기 ----
 
-    fn droid_read(&mut self, settle: bool) -> R<Vec<(u32, Item)>> {
+    /// 지금 화면을 읽는다. 멎었는지는 ready.rs가 본다. `settle`이면 폰이 소식이 멎기를 기다렸다가 답한다.
+    pub(super) fn droid_read(&mut self, settle: bool) -> R<Els> {
         let mut v = self.droid("tree", json!({ "settle": settle }))?;
         let size = |k: &str| v[k].as_i64().unwrap_or(0) as i32;
         let (wide, tall) = (size("w"), size("h"));
@@ -410,7 +409,7 @@ impl Worker {
         if !bare(&items) { self.mob.speak(&pkg, true); }
         else if !pkg.is_empty() {
             self.mob.speak(&pkg, false);
-            match self.droid_picture(&pkg, settle) { Ok(v) => (items, photo) = (v, true), Err(e) => blind = Some(e) }
+            match self.droid_picture(&pkg) { Ok(v) => (items, photo) = (v, true), Err(e) => blind = Some(e) }
         }
         let mut out = Vec::with_capacity(items.len());
         for e in &items {
@@ -418,30 +417,16 @@ impl Worker {
             out.push((n, e.clone()));
         }
         self.me.mob.now = Screen { app: s("app"), pkg, title: s("title"), keyboard: v["ime"] == true, rolls: if photo { vec![] } else { rolls(&v) }, items, wide: v["w"].as_i64().unwrap_or(0) as i32, tall: v["h"].as_i64().unwrap_or(0) as i32, photo, blind };
-        self.mob.read = Some((Instant::now(), self.who.clone(), out.clone()));
+        let pic = self.mob.pic.as_ref().filter(|_| photo).cloned();
+        self.mob.ready.see(Look { at: Instant::now(), who: self.who.clone(), pkg: self.me.mob.now.pkg.clone(), els: out.clone(), pic }, settle && !photo);
         Ok(out)
     }
 
-    /// 방금 읽고 아무것도 안 했으면 그것을 쓴다. 누르기 전에는 따로 다시 확인한다.
-    fn droid_now(&mut self) -> R<Vec<(u32, Item)>> {
-        match &self.mob.read { Some((t, who, els)) if t.elapsed() < Duration::from_millis(300) && *who == self.who => Ok(els.clone()), _ => self.droid_read(false) }
-    }
-
-    /// 화면을 찍어 읽는다. `settle`이면 움직임이 멎을 때까지 기다린다.
-    fn droid_picture(&mut self, pkg: &str, settle: bool) -> R<Vec<Item>> {
-        let mut now = self.droid_snap()?;
-        let (t, mut rest) = (Instant::now(), eye::Rest::default());
-        let limit = if self.mob.restless.0 == pkg && self.mob.restless.1 >= 2 { Duration::from_millis(900) } else { Duration::from_secs(4) };
-        let mut still = !settle;
-        while !still && t.elapsed() < limit {
-            sleep(350);
-            let next = self.droid_snap()?;
-            still = rest.see(&now.0, &next.0);
-            now = next;
-        }
-        if settle { self.mob.restless = if still { Default::default() } else if self.mob.restless.0 == pkg { (pkg.into(), self.mob.restless.1 + 1) } else { (pkg.into(), 1) }; }
-        let items = pictured(&now.0, now.1, &Names::of(pkg))?;
-        self.mob.pic = Some(now);
+    /// 화면을 찍어 읽는다.
+    fn droid_picture(&mut self, pkg: &str) -> R<Vec<Item>> {
+        let (pic, k) = self.droid_snap()?;
+        let items = pictured(&pic, k, &Names::of(pkg))?;
+        self.mob.pic = Some((Arc::new(pic), k));
         Ok(items)
     }
 
@@ -500,6 +485,7 @@ impl Worker {
     pub(super) fn droid_look(&mut self, find: Option<&str>) -> R<String> {
         let els = self.droid_read(false)?;
         self.droid_keep(&els);
+        self.mob.ready.told();
         self.me.mob.sure = false;
         Ok(self.droid_page(&els, find, LOOK_LINES))
     }
@@ -513,34 +499,13 @@ impl Worker {
         })
     }
 
-    /// 민 다음의 화면. 글과 자리가 그대로면 멎은 것이다. 뒤늦게 뜨는 그림은 기다리지 않는다.
-    fn droid_still(&mut self) -> R<Els> {
-        let same = |a: &Els, b: &Els| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.line == b.1.line && a.1.at == b.1.at);
-        let (t, mut was) = (Instant::now(), self.droid_now()?);
-        while !self.me.mob.now.photo && t.elapsed() < LOADING {
-            halted()?;
-            sleep(80);
-            let now = self.droid_read(false)?;
-            if same(&was, &now) { return Ok(now); }
-            was = now;
-        }
-        self.droid_read(true)
-    }
-
-    /// 하고 난 뒤 바뀐 것. `last`는 마지막에 한 단계.
-    pub(super) fn droid_changes(&mut self, ok: bool, last: Option<&Step>) -> Vec<String> {
-        let press = last.is_some_and(|s| s.click.is_some() || s.key.as_deref() == Some("enter"));
+    /// 하고 난 뒤 바뀐 것.
+    pub(super) fn droid_changes(&mut self, ok: bool) -> Vec<String> {
         let (app, title) = (self.me.mob.now.pkg.clone(), self.me.mob.now.title.clone());
         let old: HashMap<u32, String> = self.me.mob.seen.iter().map(|(n, e)| (*n, e.line.clone())).collect();
-        let mut els = match if last.is_some_and(|s| s.scroll.is_some()) { self.droid_still() } else { self.droid_read(true) } { Ok(v) => v, Err(e) => return vec![e] };
-        let t = Instant::now();
-        // 눌렀더니 있던 것만 사라졌으면 새 내용이 아직 오는 중이다
-        while ok && press && !self.me.mob.now.photo && els.len() * 2 < old.len() && els.iter().all(|(n, _)| old.contains_key(n)) && t.elapsed() < LOADING {
-            if let Err(e) = halted() { return vec![e]; }
-            sleep(120);
-            els = match self.droid_read(true) { Ok(v) => v, Err(e) => return vec![e] };
-        }
+        let els = match self.droid_ready() { Ok(v) => v, Err(e) => return vec![e] };
         self.droid_keep(&els);
+        self.mob.ready.told();
         self.me.mob.sure = false;
         let kept = els.iter().filter(|(n, _)| old.contains_key(n)).count();
         if old.is_empty() || app != self.me.mob.now.pkg || title != self.me.mob.now.title && kept * 2 < els.len() || kept * 4 < els.len() {
@@ -565,8 +530,7 @@ impl Worker {
     /// 승인하러 간 사이 승인 앱이 앞에 와 있다. 하던 앱으로 돌아간다.
     fn droid_return(&mut self) -> R<()> {
         if self.granted.is_none() || self.me.mob.now.pkg.is_empty() { return Ok(()); }
-        let v = self.droid("state", json!({}))?;
-        if v["pkg"] != self.me.mob.now.pkg.as_str() { self.droid("open", json!({ "what": self.me.mob.now.pkg }))?; }
+        if self.droid_app()? != self.me.mob.now.pkg { self.droid("open", json!({ "what": self.me.mob.now.pkg }))?; }
         Ok(())
     }
 
@@ -574,7 +538,7 @@ impl Worker {
     fn droid_same(&mut self) -> R<()> {
         if self.me.mob.sure || self.granted.is_some() { return Ok(()); }
         if !self.me.mob.now.pkg.is_empty() {
-            let v = self.droid("state", json!({}))?;
+            let v = self.droid_landed()?;
             if v["pkg"] != self.me.mob.now.pkg.as_str() && v["locked"] != true { return Err(format!("보고 난 뒤 폰이 다른 앱으로 바뀜: \"{}\" → \"{}\". 사용자가 쓰는 중일 수 있음. 이어서 하려면 open부터", self.me.mob.now.app, v["app"].as_str().unwrap_or(""))); }
         }
         self.me.mob.sure = true;
@@ -619,18 +583,20 @@ impl Worker {
         let mut read = self.droid_now();
         loop {
             halted()?;
+            // 움직이거나 읽지 못한 것은 곧 달라질 수 있어 적어도 1초는 다시 본다
+            let mut over = t.elapsed() > limit.max(Duration::from_secs(1));
             let why = match read {
                 Err(e) if crate::droid::paused(&e) => return Err(e),
                 Err(e) => e,
                 Ok(els) if skip.iter().any(|p| any(p, &els)) => return Err(replay::HERE.into()),
                 Ok(els) => match pick(&els) {
-                    Err(e) => { was = None; e }
+                    Err(e) => { was = None; over = t.elapsed() > limit && self.mob.ready.sure(); e }
                     Ok(i) => {
                         let (n, e) = els[i].clone();
                         let stays = was.as_ref().is_some_and(|w: &Item| w.node == e.node && if e.photo { near(w, &e, 8) } else { w.at == e.at });
                         // 승인을 받아야 하는 것이면 금액과 받는 사람까지 다시 읽는다
                         let light = e.photo && e.names.iter().all(|n| self.pol.gate_read(n) == Gate::Free);
-                        if stays || light && self.droid_calm(&e)? {
+                        if stays || light && (self.mob.ready.steady(&e) || self.droid_calm(&e)?) {
                             if self.me.mob.seen.is_empty() { self.droid_keep(&els); }
                             self.mob.els.insert(n, e.clone());
                             return Ok(e);
@@ -640,7 +606,7 @@ impl Worker {
                     }
                 },
             };
-            if t.elapsed() > limit { return Err(why); }
+            if over { return Err(why); }
             sleep(if was.is_some() { 80 } else { 200 });
             read = self.droid_read(false);
         }
@@ -672,51 +638,26 @@ impl Worker {
             let v = self.droid("state", json!({}))?;
             return Ok(p.any(&[Seen { kind: "phone", name: v["app"].as_str().unwrap_or(""), value: v["pkg"].as_str().unwrap_or(""), line: "" }]));
         }
-        let els = self.droid_read(false)?;
-        if p.is_phone() { return Ok(p.any(&[Seen { kind: "phone", name: &self.me.mob.now.app, value: &self.me.mob.now.pkg, line: "" }])); }
+        // 방금 읽은 것이라도 그사이 앱이 바뀌었을 수 있다
+        self.droid_read(false)?;
+        if p.is_phone() { return self.droid_sees(|s, _| p.any(&[Seen { kind: "phone", name: &s.app, value: &s.pkg, line: "" }])); }
         if !p.is_element() { return Err("폰에서 할 단계의 unless에는 폰의 요소나 phone \"앱\"을 적으세요".into()); }
-        Ok(any(p, &els))
+        self.droid_sees(|_, els| any(p, els))
     }
 
-    /// 이 가운데 하나라도 보이는지. 화면은 한 번만 읽는다.
-    pub(super) fn droid_any(&mut self, all: &[Pick]) -> R<bool> {
-        let els = self.droid_now()?;
-        Ok(all.iter().any(|p| any(p, &els)))
-    }
-
-    /// 지금 앞에 있는 앱.
-    pub(super) fn droid_app(&mut self) -> R<String> { Ok(self.droid("state", json!({}))?["pkg"].as_str().unwrap_or("").to_string()) }
-
-    /// 앞에 있는 앱. 앱이 바뀌는 중에는 이름이 비어 있다. 그때 「뒤로」를 누르면 하던 앱이 받아 목록에서 나가 버린다.
-    fn droid_landed(&mut self) -> R<String> {
-        let t = Instant::now();
-        loop {
-            let pkg = self.droid_app()?;
-            if !pkg.is_empty() || t.elapsed() > Duration::from_secs(3) { return Ok(pkg); }
-            halted()?;
-            sleep(120);
-        }
-    }
+    /// 이 가운데 하나라도 보이는지.
+    pub(super) fn droid_any(&mut self, all: &[Pick]) -> R<bool> { self.droid_sees(|_, els| all.iter().any(|p| any(p, els))) }
 
     /// 누르고 들어갔던 곳에서 한 걸음 돌아온다.
     pub(super) fn droid_back(&mut self, home: &str) -> R<()> {
-        let pkg = self.droid_landed()?;
+        let mut at = self.droid_app()?;
         // 우리가 누른 것으로는 홈 화면에 가지 않는다
-        if pkg != home && pkg.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
+        if at != home && at.contains("launcher") { return Err("사용자가 폰에서 다른 화면으로 나가 멈춤".into()); }
         // 다른 앱으로 넘어갔어도 「뒤로」로 나온다. 브라우저는 그때 이번에 열린 탭을 닫는다
-        let mut at = pkg;
-        for n in 0..if at == home { 1 } else { BACKS } {
-            // 앞의 「뒤로」가 늦게 들었을 수 있다
-            if n > 0 { at = self.droid_landed()?; if at == home || at.contains("launcher") { break; } }
+        for _ in 0..if at == home { 1 } else { BACKS } {
             self.droid_key("back")?;
             if at == home { break; }
-            let t = Instant::now();
-            loop {
-                sleep(120);
-                let now = self.droid_app()?;
-                if now != at && !now.is_empty() { at = now; break; }
-                if t.elapsed() > Duration::from_millis(900) { break; }
-            }
+            at = self.droid_left(&at)?;
             if at == home || at.contains("launcher") { break; }
         }
         let back = at == home;
@@ -730,14 +671,15 @@ impl Worker {
         let pick = |l: &str| replay::element(l).ok_or_else(|| format!("look에 보이는 줄을 적으세요: {l}"));
         let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
         let (want, only, not, on) = (pick(spec)?, picks(&s.beside)?, picks(&s.except)?, picks(&s.on)?);
-        let mut last = false;
+        // 더 밀리지 않은 때
+        let mut last: Option<Instant> = None;
         for n in 0..SCREENS {
             let tall = self.me.mob.now.tall;
             let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
                 if !on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
                 next_of(els, &want, &only, &not, done, tall).ok_or_else(|| "없음".to_string())
             };
-            match self.droid_settled(Duration::from_millis(if last { 1500 } else { 400 }), &[], choose) {
+            match self.droid_settled(last.map_or(Duration::ZERO, |t| FILLING.saturating_sub(t.elapsed())), &[], choose) {
                 Ok(e) => {
                     let name = beside(&self.me.mob.now.items, &e);
                     let r = self.droid_do(&Step { click: Some(Target::Ref(spec.into())), ..Step::default() }, On::El(Box::new(e)));
@@ -748,16 +690,16 @@ impl Worker {
                 Err(e) if e == "없음" => {}
                 Err(e) if e == AWAY && n > 0 => {
                     // 밀어 내려오다 목록을 지나쳤다. 앞서 누른 것이 늦게 열려 덮은 것이면 돌아와 마저 본다
-                    if self.droid_landed()? == home { return Ok(None); }
+                    if self.droid_app()? == home { return Ok(None); }
                     self.droid_back(home)?;
-                    last = false;
+                    last = None;
                     continue;
                 }
                 Err(e) => return Err(e),
             }
-            if last { return Ok(None); }
-            // 막 돌아왔으면 제목만 뜨고 목록은 아직일 수 있다. 끝인 것 같으면 한 번 더 본다
-            last = self.droid_scroll(&On::Screen, true, 1, false)? == 0;
+            if last.is_some() { return Ok(None); }
+            let t = Instant::now();
+            last = (self.droid_scroll(&On::Screen, true, 1, false)? == 0).then_some(t);
         }
         Ok(None)
     }
@@ -842,11 +784,13 @@ impl Worker {
                 if by && !down && !lied { return Ok(went); }
                 let v = match push(self, if by { ids.last().copied() } else { Some(ids[at]) }, by) {
                     // 그사이 목록이 새로 만들어졌다
-                    Err(e) if again && e.contains("사라짐") && matches!(on, On::Screen) => { again = false; self.droid_read(true)?; ids = order(self); at = 0; continue }
+                    Err(e) if again && e.contains("사라짐") && matches!(on, On::Screen) => { again = false; self.droid_ready()?; ids = order(self); at = 0; continue }
                     r => r?,
                 };
-                self.droid_read(false)?;
-                if moved(&was, &self.me.mob.now.items, &ids, down) { self.mob.rolled = Some((ids.clone(), down, ids.get(at).copied())); break; }
+                // 더 못 간다고 한 것이 아니면, 늦게 움직이는 것일 수 있다
+                let gone = |s: &Screen, _: &Els| moved(&was, &s.items, &ids, down);
+                let went_on = if v.as_u64() == Some(0) { let els = self.droid_read(false)?; gone(&self.me.mob.now, &els) } else { self.droid_sees(gone)? };
+                if went_on { self.mob.rolled = Some((ids.clone(), down, ids.get(at).copied())); break; }
                 if by { self.mob.rolled = None; return Ok(went); }
                 lied |= v.as_u64() != Some(0);
                 at += 1;
@@ -909,7 +853,7 @@ impl Worker {
             let n = s.amount.unwrap_or(3).clamp(-60, 60);
             let pages = n.unsigned_abs().div_ceil(3).max(1);
             // 막 연 앱은 가라앉은 다음에
-            if matches!(on, On::Screen) { self.droid_read(self.me.mob.seen.is_empty())?; }
+            if matches!(on, On::Screen) { if self.me.mob.seen.is_empty() { self.droid_ready()?; } else { self.droid_read(false)?; } }
             let went = self.droid_scroll(&on, n >= 0, pages, s.mouse)?;
             return Ok(if went < pages { format!("{went}화면. 끝까지 옴") } else { format!("{went}화면") });
         }

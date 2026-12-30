@@ -150,7 +150,7 @@ try {
   const wipe = () => fs.rmSync(runs, { recursive: true, force: true });
   const kept0 = kept();
   fs.mkdirSync(old, { recursive: true }); fs.writeFileSync(path.join(old, '답.txt'), ''); fs.utimesSync(old, 1, 1);
-  check('됨으로 끝난 것도 화면과 답을 남김', kept0.length === 2 && kept0.every(([d, f, t], i) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d_\\d{4}_${['둘', '하나'][i]}_1$`).test(d) && f.length === 1 && /^\d{6}\.jpg$/.test(f[0]) && t.startsWith('com.shop.test\n1 open: ')), kept0);
+  check('됨으로 끝난 것도 화면과 답을 남김', kept0.length === 2 && ['하나', '둘'].every((n) => kept0.some(([d, f, t]) => new RegExp(`^\\d{4}-\\d\\d-\\d\\d_\\d{4}_${n}_1$`).test(d) && f.length === 1 && /^\d{6}\.jpg$/.test(f[0]) && t.startsWith('com.shop.test\n1 open: '))), kept0);
   plan('다시', { run: ['하나', '둘'] });
   await until(() => world.homes === 1);
   const left = kept(), [stuck] = left.filter(([d]) => d.endsWith('_막힘'));
