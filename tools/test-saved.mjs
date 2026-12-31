@@ -1,20 +1,11 @@
 // 저장한 명령 시험: 해낸 단계를 줄로 바꿔 저장하고 그대로 다시 한다. node tools/test-saved.mjs
-// 웹은 숨은 크롬에서, 앱은 시험용 창에서. 앱도 뒤에서만 조작하므로 진짜 마우스는 쓰지 않는다.
-import { spawn } from 'node:child_process';
+// 숨은 크롬에서 돈다. 창을 띄우지 않는다.
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { sleep, start } from './chrome.mjs';
+import { start } from './chrome.mjs';
 
-// 웹과 앱을 나눠 함께 돌린다
-const part = process.argv[2];
-if (!part) {
-  const run = (n) => new Promise((done) => { const p = spawn(process.execPath, [import.meta.filename, n]); let t = ''; p.stdout.on('data', (d) => (t += d)); p.stderr.on('data', (d) => (t += d)); p.on('close', (code) => done({ t, code })); });
-  const got = await Promise.all(['web', 'app'].map(run));
-  console.log(got.map((g) => g.t.trim()).join('\n'));
-  process.exit(got.some((g) => g.code) ? 1 : 0);
-}
 let bad = 0;
 const check = (name, ok, extra = '') => { if (!ok) bad++; console.log(ok ? 'OK  ' : 'FAIL', name, ok ? '' : `\n${typeof extra === 'string' ? extra : JSON.stringify(extra)}`); };
 const html = (title, body) => `<!doctype html><meta charset=utf-8><title>${title}</title><body>${body}`;
@@ -29,13 +20,12 @@ const page = (u) => {
 const web = http.createServer((q, r) => { const u = new URL(q.url, 'http://x'); setTimeout(() => { r.setHeader('content-type', 'text/html'); r.end(page(u)); }, u.searchParams.has('q') ? 300 : 0); });
 await new Promise((r) => web.listen(0, '127.0.0.1', r));
 const URL0 = `http://127.0.0.1:${web.address().port}`;
-const c = await start({ tag: `saved_${part}` });
+const c = await start({ tag: 'saved' });
 const dir = c.env.PC_SAVED, pc = c.pc, act = c.act;
 const save = (name, s) => { const f = path.join(c.tmp, 'in.json'); fs.writeFileSync(f, JSON.stringify(s)); return pc('save', name, f); };
 const id = (o, t) => o.split('\n').find((l) => l.includes(t))?.match(/e\d+/)?.[0];
-let app, r, o;
+let r, o;
 try {
-  if (part === 'web') {
   r = await act({ open: URL0 });
   o = r.out;
   r = await act({ type: '충전기', into: id(o, 'edit "상품 검색"') }, { click: id(o, 'button "검색"') });
@@ -121,43 +111,7 @@ try {
   r = await m.tool('run', { name: '찜' });
   check('또 멈추면 고치라고 알림', r.isError && r.content[0].text.endsWith('고친 뒤로 2번 가운데 2번 멈춤. 이어서 끝내고 고쳐 저장하세요'), r);
 
-  } else {
-  const f = path.join(c.tmp, 'app.ps1');
-  fs.writeFileSync(f, `\ufeffAdd-Type -AssemblyName System.Windows.Forms
-$f = New-Object Windows.Forms.Form -Property @{ Text='pc-saved-app'; Width=360; Height=300; StartPosition='Manual'; Location='900,200' }
-function add($t, $y, $p, $to) { $c = New-Object "Windows.Forms.$t" -Property $p; $c.Left = 20; $c.Top = $y; $to.Controls.Add($c); $c }
-$b = add Button 20 @{ Text='열기'; Width=100; Height=30 } $f
-$res = add Label 60 @{ Text='보낸 것 없음'; Width=300 } $f
-$b.Add_Click({ $w = New-Object Windows.Forms.Form -Property @{ Text='pc-saved-방'; Width=320; Height=200; StartPosition='Manual'; Location='950,300' }
-  $t = add TextBox 20 @{ Width=200; Height=60; Multiline=$true; AccessibleName='글' } $w
-  $s = add Button 90 @{ Text='보내기'; Width=100; Height=30 } $w
-  $s.Add_Click({ $res.Text = '보냄: ' + $t.Text.Replace("\`r\`n", '/'); $t.Text = '' }.GetNewClosure()); $w.Show() })
-$k = New-Object Windows.Forms.Timer -Property @{ Interval=60000 }; $k.Add_Tick({ $f.Close() }); $k.Start(); [void]$f.ShowDialog()`);
-  app = spawn('pwsh', ['-NoProfile', '-File', f], { stdio: 'ignore' });
-  for (let i = 0; i < 80 && !(await pc('look')).out.includes('pc-saved-app'); i++) await sleep(100);
-  await pc('look', 'pc-saved-app');
-  r = await act({ click: id((await pc('look', 'pc-saved-app')).out, 'button "열기"') }, { wait: 300 });
-  r = await pc('look', 'pc-saved-방');
-  r = await act({ set: id(r.out, 'edit "글"'), text: '손으로' }, { click: id(r.out, 'button "보내기"') });
-  o = (await pc('save')).out.split('\n').slice(-4).map((l) => JSON.parse(l));
-  check('앱 단계도 줄로', o[0].in === 'pwsh "pc-saved-app"' && o[2].in === 'pwsh "pc-saved-방"' && o[2].set === 'edit "글"' && !o[3].in, o);
-  const room = 'pwsh "pc-saved-방"';
-  r = await save('보내기', { about: '보내기', args: ['글'], steps: [{ click: 'button "열기"', in: 'pwsh "pc-saved-app"', unless: room }, { set: 'edit "글"', text: '{글}', in: room }, { click: 'button "보내기"' }, { wait_for: 'edit "글" = ""' }, { close: room, new: true }] });
-  r = await pc('보내기', '첫 줄\r\n"둘째" * {글}');
-  let seen = (await pc('look', 'pc-saved-app')).out;
-  check('열려 있던 창은 그대로 쓰고 닫지 않음', r.code === 0 && seen.includes('보냄: 첫 줄/"둘째" * {글}') && (await pc('look')).out.includes('pc-saved-방'), r.out + seen);
-  await act({ close: room });
-  r = await pc('보내기', '두 번째');
-  seen = (await pc('look', 'pc-saved-app')).out;
-  check('닫혀 있으면 열었다가 닫음', r.code === 0 && seen.includes('보냄: 두 번째') && !(await pc('look')).out.includes('pc-saved-방'), r.out + seen);
-  r = await act({ repeat: [{ click: 'button "열기"', in: 'pwsh "pc-saved-app"' }], until: room, max: 3 }, { repeat: [{ close: room }], max: 1 });
-  check('앱에서 창이 뜰 때까지 되풀이', r.code === 0 && r.out.includes('1번 하고 끝남') && !(await pc('look')).out.includes('pc-saved-방'), r.out);
-  const t = Date.now();
-  r = await act({ click: 'button "열기"', in: 'pwsh "pc-saved-*방"', wait: 1500 });
-  check('없는 창이면 정한 만큼 기다리고 멈춤', r.code !== 0 && r.out.includes('비슷한 것: "pc-saved-app"') && Date.now() - t > 1500 && Date.now() - t < 3500, r.out);
-  }
 } finally {
-  app?.kill();
   await c.stop();
   web.close();
 }

@@ -61,14 +61,47 @@ pub(super) fn told(button: bool, name: &str, value: &str) -> Option<String> {
 /// 초점이 있는 단추를 누르는 키인지. shift나 ctrl을 함께 눌러도 눌린다.
 pub(super) fn presses(combo: &str) -> bool { matches!(combo.rsplit('+').next().unwrap_or(""), "enter" | "return" | "space") }
 
+/// 앱의 것을 누르면 승인을 물을 이름.
+fn asks(pol: &Policy, t: &Told) -> R<Option<String>> {
+    // 긴 글이 우연히 「결제」로 끝나는 목록 줄은 단추가 아니다
+    let max = if t.button { 60 } else { 24 };
+    Ok(strictest(&t.names, |n| pol.gate_within(n, max, To::Here))?.cloned())
+}
+
+/// 키가 무엇을 누르는지. `combo`는 소문자로, 빈칸 없이.
+#[derive(Debug, PartialEq)]
+enum Hits {
+    /// 그 앱에서 묻기로 정한 키
+    Listed,
+    /// 초점이 놓인 것
+    Focused,
+    /// 이름에 이 글이 든 것. Alt+P로 눌리는 「결제(P)」
+    Lettered(String),
+    Nothing,
+}
+
+fn hits(pol: &Policy, exe: &str, combo: &str) -> Hits {
+    if pol.asks_key(exe, combo) { Hits::Listed }
+    else if presses(combo) { Hits::Focused }
+    else if let Some(k) = combo.strip_prefix("alt+").filter(|k| k.len() == 1) { Hits::Lettered(format!("({k})")) }
+    else { Hits::Nothing }
+}
+
+/// 드라이브를 포맷하는 창인지. 탐색기·디스크 관리의 「포맷 …」 창과 설정의 포맷 확인. `els`는 그 창에 든 것의 종류와 이름.
+fn formats<'a>(title: &str, name: &str, els: impl Fn() -> Vec<(&'a str, String)>) -> bool {
+    let is = |s: &str| { let s = s.trim().to_lowercase(); ["포맷", "format"].iter().any(|k| s == *k || s.starts_with(&format!("{k} ")) || s.starts_with(&format!("{k}("))) };
+    if !is(title) && !is(name) { return false; }
+    // 파일 시스템을 고르는 칸이 있어야 포맷 창이다. 끝났다는 알림 창에는 없다
+    let els = els();
+    els.iter().any(|(k, _)| *k == "combo") && (is(title) || els.iter().any(|(k, n)| *k == "button" && ["취소", "cancel"].contains(&n.to_lowercase().as_str())))
+}
+
 impl Worker {
     /// 앱의 것을 누르기 전에.
     pub(super) fn gate(&mut self, t: &Told, w: Hwnd) -> R<()> {
         let starts = |n: &String| ["시작", "확인", "포맷", "start", "ok", "format"].contains(&n.split('(').next().unwrap_or("").trim().to_lowercase().as_str());
         if t.names.iter().any(|n| starts(n) && self.format_window(w, n)) { return self.ask(&format!("디스크 포맷: {}", win::title(w)), w); }
-        // 긴 글이 우연히 「결제」로 끝나는 목록 줄은 단추가 아니다
-        let max = if t.button { 60 } else { 24 };
-        match strictest(&t.names, |n| self.pol.gate_within(n, max, To::Here))?.cloned() { Some(n) => self.ask(&n, w), None => Ok(()) }
+        match asks(&self.pol, t)? { Some(n) => self.ask(&n, w), None => Ok(()) }
     }
 
     /// 지금 Enter를 치면 디스크를 지우는 명령이 실행되는지. `more`는 이제 칠 글.
@@ -106,26 +139,21 @@ impl Worker {
         let enter = is_enter(&c);
         // 포맷 창에서는 Enter나 Alt+S로도 시작된다
         if (enter || c.starts_with("alt+") && c != "alt+f4") && self.format_window(w, "") { return self.ask(&format!("디스크 포맷: {}", win::title(w)), w); }
-        if self.pol.asks_key(&exe(w), &c) { self.ask(&format!("{combo} · {}", to.names.first().map_or("", |n| n)), w)?; }
-        else if presses(&c) { self.gate(to, w)?; }
-        // Alt+P로 눌리는 「결제(P)」
-        else if let Some(k) = c.strip_prefix("alt+").filter(|k| k.len() == 1) {
-            let mark = format!("({k})");
-            let names = self.read(w).unwrap_or_default().into_iter().map(|(_, e)| e).filter(|e| e.acts && e.name.to_lowercase().contains(&mark)).map(|e| e.name).collect();
-            self.gate(&Told { names, button: true }, w)?;
+        match hits(&self.pol, &exe(w), &c) {
+            Hits::Listed => self.ask(&format!("{combo} · {}", to.names.first().map_or("", |n| n)), w)?,
+            Hits::Focused => self.gate(to, w)?,
+            Hits::Lettered(mark) => {
+                let names = self.read(w).unwrap_or_default().into_iter().map(|(_, e)| e).filter(|e| e.acts && e.name.to_lowercase().contains(&mark)).map(|e| e.name).collect();
+                self.gate(&Told { names, button: true }, w)?;
+            }
+            Hits::Nothing => {}
         }
         if enter { self.gate_command(w, "")?; }
         Ok(())
     }
 
-    /// 드라이브를 포맷하는 창인지. 탐색기·디스크 관리의 「포맷 …」 창과 설정의 포맷 확인.
     fn format_window(&self, w: Hwnd, name: &str) -> bool {
-        if !self.pol.ask_format { return false; }
-        let is = |s: &str| { let s = s.trim().to_lowercase(); ["포맷", "format"].iter().any(|k| s == *k || s.starts_with(&format!("{k} ")) || s.starts_with(&format!("{k}("))) };
-        if !is(&win::title(w)) && !is(name) { return false; }
-        // 파일 시스템을 고르는 칸이 있어야 포맷 창이다. 끝났다는 알림 창에는 없다
-        let els = self.uia().and_then(|u| u.read(w)).unwrap_or_default();
-        els.iter().any(|e| e.kind_name() == "combo") && (is(&win::title(w)) || els.iter().any(|e| e.kind_name() == "button" && ["취소", "cancel"].contains(&e.name.to_lowercase().as_str())))
+        self.pol.ask_format && formats(&win::title(w), name, || self.uia().and_then(|u| u.read(w)).unwrap_or_default().iter().map(|e| (e.kind_name(), e.name.clone())).collect())
     }
 
     pub(super) fn hold(&mut self, need: Consent, steps: &[Step]) -> String {
@@ -251,6 +279,47 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn seen(button: bool, names: &[&str]) -> Told { Told { names: names.iter().map(|s| s.to_string()).collect(), button } }
+
+    /// 단추 안의 글이나 그림을 눌러도 감싼 단추의 이름이 함께 온다 (uia::told).
+    #[test]
+    fn every_name_of_a_button_counts() {
+        let f = |button, names: &[&str]| asks(&Policy::default(), &seen(button, names));
+        assert_eq!(f(true, &["5,890원", "결제하기"]), Ok(Some("결제하기".into())));
+        assert_eq!(f(true, &["그림", "5,890원 결제하기", "5,890원"]), Ok(Some("5,890원 결제하기".into())));
+        assert_eq!(f(false, &["송금하기(_Q)"]), Ok(Some("송금하기(_Q)".into())));
+        assert_eq!(f(true, &["닫기", "확인"]), Ok(None));
+        assert_eq!(f(true, &[]), Ok(None));
+        assert!(f(true, &["결제하기", "현금매수"]).is_err(), "매매는 승인도 받지 않음");
+        // 긴 단추는 묻고, 같은 길이의 목록 줄은 안 묻는다
+        let long = "김시험 님에게 이번 달 회비 50,000원 송금하기";
+        assert_eq!((f(true, &[long]), f(false, &[long])), (Ok(Some(long.into())), Ok(None)));
+    }
+
+    #[test]
+    fn keys_reach_the_same_question() {
+        let p = Policy::default();
+        for c in ["enter", "shift+enter", "ctrl+return", "space", "shift+space"] { assert_eq!(hits(&p, "shop.exe", c), Hits::Focused, "{c}"); }
+        assert_eq!(hits(&p, "shop.exe", "alt+q"), Hits::Lettered("(q)".into()));
+        for c in ["a", "tab", "alt+f4", "alt+tab", "ctrl+c", "esc"] { assert_eq!(hits(&p, "shop.exe", c), Hits::Nothing, "{c}"); }
+        let p = Policy { ask_keys: vec!["shop:enter".into()], ..Policy::default() };
+        assert_eq!((hits(&p, "shop.exe", "enter"), hits(&p, "memo.exe", "enter")), (Hits::Listed, Hits::Focused));
+    }
+
+    #[test]
+    fn format_windows() {
+        let w = |title: &str, name: &str, els: &[(&'static str, &str)]| formats(title, name, || els.iter().map(|(k, n)| (*k, n.to_string())).collect());
+        let (fs, stop) = (("combo", "파일 시스템"), ("button", "취소"));
+        assert!(w("포맷 로컬 디스크 (Q:)", "", &[fs, ("button", "시작(S)")]));
+        assert!(w("Format USB Drive (E:)", "Start", &[fs]));
+        assert!(w("설정", "포맷", &[fs, stop]));
+        assert!(!w("설정", "포맷", &[fs]), "취소가 없으면 확인 창이 아님");
+        assert!(!w("포맷 로컬 디스크 (Q:)", "확인", &[("text", "포맷을 완료했습니다."), ("button", "확인")]), "끝났다는 알림");
+        assert!(!w("서식", "시작", &[fs, stop]));
+    }
+
     #[test]
     fn keys_that_press() {
         for c in ["enter", "shift+enter", "ctrl+return", "shift+space"] { assert!(super::presses(c), "{c}"); }

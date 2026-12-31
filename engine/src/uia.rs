@@ -503,4 +503,12 @@ mod tests {
         // 묶음이나 글에까지 붙이면 없던 줄이 생긴다
         assert_eq!(name("", "도움말", UIA_GroupControlTypeId), "");
     }
+
+    /// 본 뒤에 다른 것으로 바뀐 단추는 누르지 않는다.
+    #[test]
+    fn only_numbers_may_change() {
+        assert_eq!(steady("3개 남음"), steady("12개 남음"));
+        assert_ne!(steady("다음"), steady("결제하기"));
+        assert_ne!(steady("3개 담기"), steady("3개 결제"));
+    }
 }

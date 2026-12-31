@@ -7,10 +7,12 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '..'), bin = path.join(root, 'engine/target/release');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function start({ headless = true, tag = 'test', policy = 'stop_on_mouse = false\nask_window = false\n' } = {}) {
+/** `own`이면 중계 설정과 앱 파일도 임시 폴더에서 읽는다 */
+export async function start({ tag = 'test', own = false } = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-chrome-')), HOST = `io.github.gazuua.pc_${tag}`;
   // 추가 기능은 사본으로 시험한다
   const env = { ...process.env, PC_PIPE: `\\\\.\\pipe\\pc-engine-chrome-${tag}`, PC_COMMANDS: path.join(tmp, 'commands'), PC_SAVED: path.join(tmp, 'saved'), PC_EXE: path.join(bin, 'pc.exe') };
+  if (own) env.LOCALAPPDATA = path.join(tmp, 'local');
   fs.cpSync(path.join(root, 'commands'), env.PC_COMMANDS, { recursive: true });
   const reg = `HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\${HOST}`, kids = [];
 
@@ -27,12 +29,11 @@ export async function start({ headless = true, tag = 'test', policy = 'stop_on_m
   const about = path.join(tmp, 'host.json');
   fs.writeFileSync(about, JSON.stringify({ name: HOST, description: 'test', path: path.join(bin, 'pc-bridge.exe'), type: 'stdio', allowed_origins: [`chrome-extension://${id}/`] }));
   spawnSync('reg', ['add', reg, '/ve', '/t', 'REG_SZ', '/f', '/d', about]);
-  fs.writeFileSync(path.join(tmp, 'policy.toml'), policy);
+  fs.writeFileSync(path.join(tmp, 'policy.toml'), 'stop_on_mouse = false\nask_window = false\n');
 
-  kids.push(spawn(path.join(bin, 'pc-engine.exe'), ['--pipe', env.PC_PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', path.join(tmp, 'none.json')], { env, stdio: 'ignore' }));
+  kids.push(spawn(path.join(bin, 'pc-engine.exe'), ['--pipe', env.PC_PIPE, '--log', path.join(tmp, 'log'), '--policy', path.join(tmp, 'policy.toml'), '--phone-file', path.join(tmp, 'phone.json'), '--droid-file', path.join(tmp, 'droid.json')], { env, stdio: 'ignore' }));
   // 관리자 권한이면 크롬이 스스로 다시 켜지며 통로를 잃는다. 이 PC 안의 시험 페이지만 여는 데 쓴다
-  const args = ['--do-not-de-elevate', `--user-data-dir=${path.join(tmp, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--window-size=1280,900', '--lang=ko', 'about:blank'];
-  if (headless) args.unshift('--headless=new');
+  const args = ['--headless=new', '--do-not-de-elevate', `--user-data-dir=${path.join(tmp, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--window-size=1280,900', '--lang=ko', 'about:blank'];
   const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', args, { env, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   kids.push(chrome);
   chrome.stdio[3].on('error', () => {}); // 시험이 크롬을 먼저 닫기도 한다
