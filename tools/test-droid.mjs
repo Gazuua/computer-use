@@ -458,6 +458,12 @@ try {
   };
   world.bank = 'cart'; at = trip(); await pc('look', 'phone');
   o = await did({ ...walk, via: [{ click: 'text "가져오기"', if: 'text "가져오기"', unless: 'text "장보기 목록"' }] });
+  const back = [at, o];
+  // 첫 화면에도 목록과 같은 말이 있다. 다시 들어가는 길에는 되풀이도 넣을 수 있다
+  world.bank = 'cart'; at = trip(); await pc('look', 'phone');
+  o = await did({ ...walk, on: ['text "장보기 목록"', 'text "가져오기"'], not_on: 'text "가져오기"', via: [{ repeat: [{ click: 'text "가져오기"', unless: 'text "장보기 목록"' }], until: ['text "확인"', 'text "장보기 목록"'], max: 2, if: 'text "가져오기"' }] });
+  check('같은 말이 있는 다른 화면을 목록으로 보지 않음', at.got.join() === 'apple,bag' && at.taps.join() === 'apple,in,ok,bag' && !at.away && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
+  [at, o] = back;
   check('앱의 첫 화면까지 나왔으면 아는 길로 다시 들어감', at.got.join() === 'apple,bag' && at.taps.join() === 'apple,in,ok,bag' && !at.away && o.includes('2개') && o.includes('더 없음'), JSON.stringify(at) + o);
   world.tour = (j) => { if (j.op === 'key' && world.bank === 'visit') return null; return flat(j); };
   world.bank = 'cart'; at = trip(); await pc('look', 'phone');

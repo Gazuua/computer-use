@@ -31,7 +31,7 @@ const news = (name) => until(async () => (await board()).recent?.find((r) => r.w
 const HOME = 'com.sec.android.app.launcher', PIC = (n) => fs.readFileSync(path.join(import.meta.dirname, `pics/${n}.jpg`));
 const world = {
   apps: ['메모', '메시지', '지도'], view: -1, // 최근 앱: 새것부터, 가운데에 있는 카드
-  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0, left: [],
+  pkg: HOME, locked: false, off: false, paused: false, opened: [], pressed: [], homes: 0, broken: 0, leave: false, deaf: 0, slides: 0, left: [],
   cards() {
     const card = (n, x) => ({ i: 100 + this.apps.indexOf(n), p: 0, c: 'FrameLayout', d: n, b: [x, 400, x + 600, 1500], f: 'ci' }), far = { i: 90, p: 0, c: 'FrameLayout', v: 'taskView', b: [0, 500, 60, 1400], f: 'ci' };
     const at = (k) => this.apps[this.view + k];
@@ -55,7 +55,7 @@ const world = {
     if (j.op === 'shot') return { value: { w: 500, h: 1000, scale: 0.5 }, blob: Buffer.from('사진') };
     if (j.op === 'tree') return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: this.view >= 0 ? this.cards() : this.nodes() };
     if (j.op === 'touch' && this.view >= 0) {
-      const [[x, y], [x2, y2]] = j.path;
+      const [[x, y], [x2, y2]] = j.path; this.slides += y === y2;
       if (y2 < y - 300 && x > 200 && x < 800) { if (this.apps[this.view] !== this.glued) this.apps.splice(this.view, 1); this.view = Math.min(this.view, this.apps.length - 1); }
       // 겹쳐 쌓이는 모양에서는 조금 밀면 제자리로, 많이 밀면 두 장씩 넘어간다
       else { const far = Math.abs(x2 - x), n = this.stack ? (far < this.stack ? 0 : far < this.stack + 40 ? 1 : 2) : +(far > 200); this.view = Math.max(0, Math.min(this.apps.length - 1, this.view + n * Math.sign(x2 - x))); }
@@ -298,6 +298,11 @@ try {
     check(`겹쳐 쌓인 카드에서도 그것만 닫음 (${stack})`, r.code === 0 && world.apps.join() === '메모,지도,날씨,사진', [r.out, world.apps]);
   }
   world.stack = 0;
+  // 앱이 많이 떠 있어도 앞에서 다 훑지 않는다. 쓰던 앱을 그사이 또 써서 차례가 바뀐 것은 그대로 둔다
+  const many = ['메모', '메시지', '지도', '날씨', '음악', '사진', '시계', '달력', '녹음', '연락처', '갤러리', '계산'];
+  Object.assign(world, { apps: [...many], view: -1, pkg: HOME, slides: 0 });
+  r = await go({ open: '가게', in: 'phone' }, { open: '음악', in: 'phone' }, { close: 'phone', new: true });
+  check('새로 뜬 것을 닫고 나면 안 쓴 앱까지 넘겨 보지 않음', r.code === 0 && r.out.includes('가게 닫음') && world.apps.join() === ['음악', ...many.filter((a) => a !== '음악')].join() && world.slides <= many.length + 4, [r.out, world.apps, world.slides]);
   world.clear(); world.apps = ['메모', '메시지'];
   world.glued = '가게';
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });

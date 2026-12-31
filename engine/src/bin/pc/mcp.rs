@@ -64,6 +64,7 @@ fn tools() -> Value {
     let more = &mut step["properties"];
     more["below"] = many("each 가운데 이 줄보다 아래, within(화면 높이의 %) 안에 있는 것만");
     more["within"] = json!({ "type": "integer", "description": "below와 함께" });
+    more["not_on"] = many("이 줄이 보이면 on이 보여도 그 화면이 아니다. 목록과 앞 화면에 같은 말이 있을 때");
     more["via"] = json!({ "type": "array", "items": { "type": "object" }, "description": "each에서 돌아왔는데 on의 화면이 아닐 때 다시 들어가는 단계들. 저마다 if가 꼭 필요함" });
     let tool = |name: &str, about: &str, props: Value, need: Value, reads: bool| json!({
         "name": name, "description": about,

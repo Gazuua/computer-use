@@ -11,6 +11,8 @@ const ROUNDS: u32 = 10;
 const SHUTS: u32 = 3;
 /// 단추마다 누른 수
 type Shut = HashMap<String, u32>;
+/// `not_on`의 화면이 이만큼 그대로면 넘어가는 중이 아니라 거기 있는 것이다
+const LOST: Duration = Duration::from_millis(1200);
 
 /// `each`로 누른 것 하나.
 pub(super) struct Done { pub names: Vec<String>, pub y: i32, /** 돌아와 보니 그 단추가 없어졌다. 이름이 같은 것이 또 있으면 다른 것이다 */ pub over: bool }
@@ -79,19 +81,22 @@ impl Worker {
         let (mut wait, mut why, mut shut) = (if left { 0 } else { 3000 }, None, Shut::new());
         for tries in 0..=3 {
             let t = Instant::now();
+            // 목록을 벗어난 것을 본 때
+            let mut out: Option<Instant> = None;
             loop {
                 halted()?;
+                if s.not_on.as_ref().is_some_and(|l| self.any_now(l, &s.r#in).unwrap_or(false)) { out.get_or_insert_with(Instant::now); } else { out = None; }
                 // 화면이 넘어가는 중에는 읽지 못할 수 있다
-                let here = self.any_there(on, &s.r#in).unwrap_or_else(|e| { why = Some(e); false });
+                let here = out.is_none() && self.any_there(on, &s.r#in).unwrap_or_else(|e| { why = Some(e); false });
                 // 나갔다 왔으면 돌아온 것이 보일 때만 닫는다. 들어간 곳에도 같은 말의 단추가 있을 수 있다
                 let closed = (here || !left) && self.clear(s, &mut shut)?;
                 if here && !closed { return Ok(()); }
-                if t.elapsed() >= Duration::from_millis(wait) { break; }
+                if t.elapsed() >= Duration::from_millis(wait) || out.is_some_and(|t| t.elapsed() >= LOST) { break; }
                 sleep(120);
             }
             if !left || tries == 3 || self.lane != Lane::Phone { break; }
             // 한 걸음 돌아왔는데도 아니면 앱의 앞쪽 화면까지 나온 것일 수 있다. 거기서 또 「뒤로」를 누르면 앱에서 나간다
-            if tries == 0 || !self.via(s)? { self.droid_back(home)?; }
+            if tries == 0 && out.is_none() || !self.via(s)? { self.droid_back(home)?; }
             wait = 4000;
         }
         Err(format!("{} 화면이 아니라서 누르지 않고 멈춤{}", first(&s.on), why.map(|e| format!(". {e}")).unwrap_or_default()))

@@ -4,6 +4,8 @@ use super::*;
 
 /// 최근 앱 화면을 넘겨 보는 수
 const TURNS: u32 = 24;
+/// 떠 있던 앱이 처음 차례 그대로 이만큼 이어지면, 그보다 오래된 것은 그동안 쓰지 않은 것이다. 새로 뜬 것도 거기에는 없다
+const UNTOUCHED: usize = 3;
 /// 우리 앱. 열지도 누르지도 닫지도 않는다
 const OURS: [&str; 4] = ["PC 승인", "폰 조작", "io.github.gazuua.pcapprove", "io.github.gazuua.pcphone"];
 
@@ -12,7 +14,17 @@ pub(super) fn ours(name: &str) -> bool { OURS.iter().any(|o| same(o, name)) }
 /// 넘긴 뒤에도 그대로인지. 멎은 자리는 한두 점씩 다르다.
 fn still(a: &[Item], b: &[Item]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.name == b.name && a.at.iter().zip(&b.at).all(|(x, y)| (x - y).abs() <= 12)) }
 
-/// 시작할 때 떠 있던 앱들. `held`면 여러 `do`에 걸쳐 쓴다.
+/// 카드의 이름. 새것부터. 오른쪽이 새것이다.
+fn newest(v: &[Item]) -> Vec<&str> {
+    let mut v: Vec<&Item> = v.iter().collect();
+    v.sort_by_key(|c| -c.at[0]);
+    v.into_iter().map(|c| c.name.as_str()).collect()
+}
+
+/// 여기부터는 `old`를 읽은 뒤로 쓰지 않은 앱들인지.
+fn untouched(now: &[Item], old: &[String]) -> bool { newest(now).windows(UNTOUCHED).any(|w| old.windows(UNTOUCHED).any(|o| w.iter().zip(o).all(|(a, b)| same(a, b)))) }
+
+/// 시작할 때 떠 있던 앱들. 새것부터. `held`면 여러 `do`에 걸쳐 쓴다.
 pub(super) struct Before { names: Vec<String>, held: bool }
 
 fn same(a: &str, b: &str) -> bool {
@@ -24,8 +36,20 @@ impl Worker {
     /// 화면에 보이는 앱 카드. 이름이 안 읽히는 먼 것은 넘기면 읽힌다.
     fn cards(&mut self) -> R<Vec<Item>> {
         self.droid_ready()?;
+        Ok(self.named_cards())
+    }
+
+    fn named_cards(&mut self) -> Vec<Item> { self.all_cards().filter(|e| !e.name.is_empty()).cloned().collect() }
+
+    fn all_cards(&mut self) -> impl Iterator<Item = &Item> {
         let (_, tall) = self.droid_size();
-        Ok(self.droid_items().iter().filter(|e| e.kind == "item" && !e.photo && !e.name.is_empty() && e.at[3] - e.at[1] > tall / 4).cloned().collect())
+        self.droid_items().iter().filter(move |e| e.kind == "item" && !e.photo && e.at[3] - e.at[1] > tall / 4)
+    }
+
+    /// 가운데 카드보다 오래된 것이 더 없는지. 멎은 화면에서만 안다.
+    fn at_oldest(&mut self) -> bool {
+        let (wide, _) = self.droid_size();
+        !self.all_cards().any(|e| e.center().0 < wide * 2 / 5)
     }
 
     /// 최근 앱을 연다. 카드가 나타날 때까지 잠깐 기다린다. 끝까지 없으면 빈 목록.
@@ -52,13 +76,25 @@ impl Worker {
         let home = self.droid_front()?.contains("launcher");
         let (mut names, mut now): (Vec<String>, _) = (vec![], self.recents()?);
         let (wide, _) = self.droid_size();
-        for _ in 0..TURNS {
-            for c in &now { if !names.contains(&c.name) { names.push(c.name.clone()); } }
+        // 이름만 읽으면 되니 미끄러지는 것이 멎기를 기다리지 않는다. 앞에서 본 카드가 하나도 안 남았으면 건너뛴 것이 있을 수 있어, 되돌아가 한 장씩 본다
+        let (mut quick, mut rest) = (true, now.clone());
+        for _ in 0..TURNS * 2 {
+            for n in newest(&now) { if !names.iter().any(|x| x == n) { names.push(n.into()); } }
             if now.is_empty() { break; }
             self.slide(wide / 2, 350)?;
+            if quick {
+                self.droid_now()?;
+                let next = self.named_cards();
+                if next.iter().any(|c| !names.contains(&c.name)) {
+                    if next.iter().any(|c| names.contains(&c.name)) { now = next; continue; }
+                    quick = false;
+                    self.slide(-wide / 2, 350)?;
+                }
+            }
             let next = self.cards()?;
-            if still(&next, &now) { break; }
-            now = next;
+            let end = still(&next, &rest) || self.at_oldest();
+            (rest, now) = (next.clone(), next);
+            if end { for n in newest(&now) { if !names.iter().any(|x| x == n) { names.push(n.into()); } } break; }
         }
         self.leave(home)?;
         Ok(names)
@@ -81,8 +117,8 @@ impl Worker {
         Err("최근 앱 화면에서 나오지 못함".into())
     }
 
-    /// `which`에 맞는 앱을 닫는다. `one`이면 하나 닫고 끝낸다. 닫은 것과 못 닫은 것.
-    fn shut(&mut self, which: &dyn Fn(&str) -> bool, one: bool) -> R<(Vec<String>, Vec<String>)> {
+    /// `which`에 맞는 앱을 닫는다. `one`이면 하나 닫고 끝낸다. `old`가 처음 차례 그대로 나오면 그 뒤는 보지 않는다. 닫은 것과 못 닫은 것.
+    fn shut(&mut self, which: &dyn Fn(&str) -> bool, one: bool, old: &[String]) -> R<(Vec<String>, Vec<String>)> {
         let (mut done, mut stuck): (Vec<String>, Vec<String>) = (vec![], vec![]);
         let mut now = self.recents()?;
         let (wide, tall) = self.droid_size();
@@ -112,7 +148,7 @@ impl Worker {
                         next
                     }
                 }
-                None if now.is_empty() => break,
+                None if now.is_empty() || untouched(&now, old) => break,
                 None => {
                     self.slide(wide / 2, 350)?;
                     let next = self.cards()?;
@@ -129,7 +165,7 @@ impl Worker {
 
     /// 이름으로 닫기.
     pub(super) fn shut_app(&mut self, name: &str) -> R<String> {
-        let (done, stuck) = self.shut(&|n| same(n, name), true)?;
+        let (done, stuck) = self.shut(&|n| same(n, name), true, &[])?;
         match (done.is_empty(), stuck.is_empty()) { (false, _) => Ok(format!("{} 닫음", done[0])), (_, false) => Err(format!("{name}이(가) 닫히지 않음")), _ => Err(format!("최근 앱에 {name}이(가) 없음")) }
     }
 
@@ -152,11 +188,28 @@ impl Worker {
     /// 기억한 뒤에 새로 뜬 앱을 모두 닫는다.
     pub(super) fn tidy_end(&mut self, last: bool) -> R<String> {
         let Some(b) = self.droid_before().take() else { return Ok("떠 있던 앱을 몰라 닫지 않음".into()) };
-        let r = self.shut(&|n| !b.names.iter().any(|x| same(x, n)), false);
+        let r = self.shut(&|n| !b.names.iter().any(|x| same(x, n)), false, &b.names);
         if b.held && !last { *self.droid_before() = Some(b); }
         let (done, stuck) = r?;
         let mut t = if done.is_empty() { "새로 뜬 앱 없음".into() } else { format!("{} 닫음", done.join(" · ")) };
         if !stuck.is_empty() { t += &format!(", 못 닫음: {}", stuck.join(" · ")); }
         Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_at_apps_not_used_since() {
+        let old: Vec<String> = ["지도", "메모", "메시지", "사진", "시계"].map(String::from).to_vec();
+        // 화면에는 왼쪽이 오래된 것
+        let page = |v: &[&str]| v.iter().enumerate().map(|(i, n)| Item { name: n.to_string(), at: [i as i32 * 300, 0, i as i32 * 300 + 280, 900], ..Item::default() }).collect::<Vec<_>>();
+        assert_eq!(newest(&page(&["메시지", "메모", "지도"])), ["지도", "메모", "메시지"]);
+        assert!(untouched(&page(&["메시지", "메모", "지도"]), &old) && untouched(&page(&["시계", "사진", "메시지", "가게"]), &old));
+        // 그사이 쓴 앱은 차례가 바뀌어 있다. 그 뒤에 새것이 있을 수 있다
+        assert!(!untouched(&page(&["가게", "메모", "지도"]), &old) && !untouched(&page(&["지도", "메모", "메시지"]), &old));
+        assert!(!untouched(&page(&["메모", "지도"]), &old) && !untouched(&page(&["메시지", "메모", "지도"]), &old[..2]) && !untouched(&[], &old));
     }
 }

@@ -686,7 +686,7 @@ impl Worker {
     pub(super) fn droid_next(&mut self, s: &Step, spec: &str, home: &str, done: &mut Vec<Done>) -> R<Option<String>> {
         let pick = |l: &str| replay::element(l).ok_or_else(|| format!("look에 보이는 줄을 적으세요: {l}"));
         let picks = |l: &Option<Lines>| l.iter().flat_map(|l| l.all()).map(|l| pick(l)).collect::<R<Vec<Pick>>>();
-        let on = picks(&s.on)?;
+        let (on, not_on) = (picks(&s.on)?, picks(&s.not_on)?);
         let row = Row { want: pick(spec)?, only: picks(&s.beside)?, not: picks(&s.except)?, below: picks(&s.below)?, within: s.within.unwrap_or(100) };
         // 방금 하고 온 것이 끝났는지는 돌아온 그 자리에서만 안다
         let over = std::cell::Cell::new(false);
@@ -695,7 +695,7 @@ impl Worker {
         for n in 0..SCREENS {
             let tall = self.me.mob.now.tall;
             let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
-                if !on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
+                if !on.iter().any(|p| any(p, els)) || not_on.iter().any(|p| any(p, els)) { return Err(AWAY.into()); }
                 if n == 0 && done.last().is_some_and(|d| is_over(els, &row.want, d, tall)) { over.set(true); }
                 let skip: Vec<&[String]> = done.iter().enumerate().filter(|(i, d)| !d.over && !(over.get() && i + 1 == done.len())).map(|(_, d)| &d.names[..]).collect();
                 next_of(els, &row, &skip, tall).ok_or_else(|| "없음".to_string())

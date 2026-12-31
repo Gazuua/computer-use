@@ -19,11 +19,11 @@ pub struct Saved {
 }
 
 /// 요소·창·탭을 가리키는 값
-const PLACES: [&str; 22] = [
-    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "below", "on", "clear", "until",
+const PLACES: [&str; 23] = [
+    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "below", "on", "not_on", "clear", "until",
 ];
 /// 줄을 여럿 적을 수 있는 것
-const MANY: [&str; 9] = ["unless", "wait_for", "if", "beside", "except", "below", "on", "clear", "until"];
+const MANY: [&str; 10] = ["unless", "wait_for", "if", "beside", "except", "below", "on", "not_on", "clear", "until"];
 
 /// 글에서 떨어진 자리. 글이 보일 때만 하는 것이라 좌표여도 된다
 const AWAY: [&str; 2] = ["off", "by"];
@@ -50,7 +50,10 @@ fn holes(s: &str) -> Vec<&str> {
 
 /// 되풀이 안의 단계까지 모두.
 fn all_steps(v: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
-    v.iter().flat_map(|m| std::iter::once(m.clone()).chain(["repeat", "via"].iter().filter_map(|k| m.get(*k)).filter_map(Value::as_array).flatten().filter_map(|s| s.as_object().cloned()))).collect()
+    v.iter().flat_map(|m| {
+        let inner: Vec<_> = ["repeat", "via"].iter().filter_map(|k| m.get(*k)).filter_map(Value::as_array).flatten().filter_map(|s| s.as_object().cloned()).collect();
+        std::iter::once(m.clone()).chain(all_steps(&inner))
+    }).collect()
 }
 
 fn words(v: &Value) -> Vec<&str> {
