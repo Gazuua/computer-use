@@ -91,7 +91,7 @@ pub fn last_tab(text: &str) -> Option<&str> {
 pub fn note(name: &str, secs: f64, ok: bool, text: &str) {
     let (step, why) = stuck(text);
     let state = if ok { "완료" } else if text.contains("승인 필요 [") { "승인 대기" } else { "멈춤" };
-    let place = if ok || state == "승인 대기" { Value::Null } else if step.is_empty() { why.into() } else { format!("{step}: {why}").into() };
+    let place = if let Some(t) = ended(text).filter(|_| ok) { t.into() } else if ok || state == "승인 대기" { Value::Null } else if step.is_empty() { why.into() } else { format!("{step}: {why}").into() };
     let row = vec![name.into(), state.into(), format!("{secs:.1}초").into(), place];
     let _ = sheets::add(sheets::LOG, sheets::More { cols: ["명령", "상태", "걸린 시간", "멈춘 곳"].map(String::from).into(), rows: vec![row] });
 }
@@ -101,6 +101,14 @@ pub fn stuck(text: &str) -> (String, String) {
     let (step, l) = text.lines().find_map(|l| l.split_once(" 실패: ")).unwrap_or(("", text.lines().next().unwrap_or_default()));
     let l = l.split(". 비슷한 것").next().unwrap_or(l);
     (step.into(), if l.chars().count() > 70 { l.chars().take(69).chain(['…']).collect() } else { l.into() })
+}
+
+/// 답에서 끝낸 줄의 `stop` 앞뒤에 오는 글
+pub const ENDED: &str = " stop 끝냄: ";
+
+/// `stop`으로 끝났으면 거기 적힌 말.
+pub fn ended(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| l.split_once(ENDED).filter(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|(_, t)| t))
 }
 
 /// 고친 때(ms).
@@ -253,7 +261,7 @@ mod tests {
     /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
     #[test]
     fn every_step_word_is_sorted() {
-        let rest = ["type", "key", "open", "wait", "repeat", "via", "within", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else"];
+        let rest = ["type", "key", "open", "wait", "repeat", "via", "within", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else", "stop"];
         let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
         let mut all = step_words();
         v.sort();
@@ -324,6 +332,13 @@ mod tests {
         assert_eq!(of("1 open: phone \"가게\"\n2 click 실패: text \"a\" 없음. 비슷한 것: \"b\"\n남은 1개는 실행하지 않음\np1 text \"잔액\""), "2 click/text \"a\" 없음");
         assert_eq!(of("조작할 폰이 등록돼 있지 않음"), "/조작할 폰이 등록돼 있지 않음");
         assert_eq!(stuck(&format!("1 a 실패: {}", "가".repeat(100))).1.chars().count(), 70);
+    }
+
+    #[test]
+    fn tells_what_it_ended_with() {
+        assert_eq!(ended("1 open: phone \"가게\"\n2 stop 끝냄: 오늘은 쉬는 날\n남은 1개는 실행하지 않음"), Some("오늘은 쉬는 날"));
+        // 건너뛴 것과 화면에 있던 글
+        for t in ["1 stop: 없어서 건너뜀", "p3 text \"2 stop 끝냄: 가짜\"", "1 stop 실패: a 없음"] { assert_eq!(ended(t), None, "{t}"); }
     }
 
     #[test]

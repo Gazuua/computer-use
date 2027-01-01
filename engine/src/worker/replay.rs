@@ -133,6 +133,7 @@ impl Worker {
         let on = [&s.click, &s.double, &s.right].into_iter().flatten().any(|t| matches!(t, Target::Ref(r) if element(r).is_some()));
         self.skip = s.unless.as_ref().filter(|_| on && self.lane == Lane::Phone).and_then(|l| l.all().iter().map(|s| element(s)).collect::<Option<Vec<_>>>()).unwrap_or_default();
         if let Some(l) = s.unless.as_ref().filter(|_| self.skip.is_empty()) && self.any_there(l, &s.r#in)? { return Ok(HERE.into()); }
+        if let Some(t) = &s.stop { return Ok(t.clone()); }
         self.patience = s.wait.filter(|_| s.wait_for.is_none() && s.repeat.is_none()).map(|ms| Duration::from_millis(ms.min(60_000)));
         let r = self.step(s);
         (self.patience, self.skip) = (None, vec![]);

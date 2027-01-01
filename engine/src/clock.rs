@@ -140,8 +140,8 @@ fn steps(name: &str) -> Result<Vec<Step>, String> {
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
-/// `asked`는 기다리는 승인의 번호, `yes`는 승인받은 때.
-struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool, asked: String, yes: Option<Instant> }
+/// `asked`는 기다리는 승인의 번호, `yes`는 승인받은 때. `notes`는 명령이 `stop`으로 남긴 말, `ours`는 우리가 폰을 놓은 때.
+struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool, asked: String, yes: Option<Instant>, notes: Vec<String>, ours: Option<Instant> }
 
 /// 엔진이 켜져 있는 동안 기억하는 것.
 #[derive(Default)]
@@ -205,7 +205,7 @@ impl Clock {
             // 방금 거절한 것
             if mem.done.get(*name) == Some(day) { continue; }
             let p = &plans[*name];
-            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false, asked: String::new(), yes: None });
+            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false, asked: String::new(), yes: None, notes: vec![], ours: None });
             if Instant::now() < t.after { continue; }
             if p.say.is_empty() {
                 if p.ask && t.yes.is_none_or(|at| at.elapsed() > self.unit * FRESH) {
@@ -218,7 +218,7 @@ impl Clock {
                     continue;
                 }
                 let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
-                if let Err((e, wait)) = self.ready(phone, t.yes, p.ask && t.tried > 0) {
+                if let Err((e, wait)) = self.ready(phone, t.yes, t.ours) {
                     asleep |= wait == Wait::Asleep;
                     // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
                     if wait != Wait::You { t.held = None; }
@@ -231,7 +231,7 @@ impl Clock {
                 if phone && p.ask { self.lanes.handle(WHO, Request::Do { steps: vec![Step { key: Some("home".into()), r#in: Some("phone".into()), ..Step::default() }], brief: true }); }
                 if phone { self.lanes.handle(WHO, Request::Tidy { start: true }); }
                 let over = self.go(t);
-                if phone { t.stuck = self.leave(); }
+                if phone { (t.stuck, t.ours) = (self.leave(), Some(Instant::now())); }
                 t.secs += at.elapsed().as_secs_f64();
                 if !over {
                     // 승인한 김에 바로 한 번 더 한다. 나중에 불쑥 폰을 가져가지 않게
@@ -244,8 +244,8 @@ impl Clock {
         asleep
     }
 
-    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지. `yes`는 승인받은 때. `again`이면 방금 안 된 것을 바로 다시 하는 것이라, 폰을 쓰던 것은 우리다.
-    fn ready(&self, phone: bool, yes: Option<Instant>, again: bool) -> Result<(), (String, Wait)> {
+    /// 지금 시작해도 되는지. 안 되면 까닭과, 무엇을 기다려야 하는지. `yes`는 승인받은 때. `ours`는 이번 차례에 우리가 폰을 놓은 때. 그 뒤로 아무도 안 썼으면 폰을 쓰던 것은 우리라 쉬기를 기다리지 않는다.
+    fn ready(&self, phone: bool, yes: Option<Instant>, ours: Option<Instant>) -> Result<(), (String, Wait)> {
         let no = |t: &str| Err((t.to_string(), Wait::Soon));
         let you = |t: &str| Err((t.to_string(), Wait::You));
         if STOP.load(Ordering::SeqCst) { return you("엔진이 정지돼 있음"); }
@@ -253,7 +253,8 @@ impl Clock {
         // 기다리던 승인은 같은 곳에서 다른 조작을 하면 취소된다
         if self.desk.asking(if phone { Lane::Phone } else { Lane::Pc }) { return you("다른 승인을 기다리는 중"); }
         if !phone { return if win::locked() { no("PC가 잠겨 있음") } else { Ok(()) }; }
-        if !again && self.droid.idle() < self.unit * 60 { return no("폰에서 다른 일을 하는 중"); }
+        let idle = self.droid.idle();
+        if idle < self.unit * 60 && ours.is_none_or(|at| idle < at.elapsed()) { return no("폰에서 다른 일을 하는 중"); }
         let v = match self.droid.try_call("state", serde_json::json!({}), Duration::from_secs(4)) {
             None => return no("폰에서 다른 일을 하는 중"),
             Some(Err(_)) => return Err(("폰이 연결돼 있지 않음".into(), Wait::Asleep)),
@@ -276,12 +277,17 @@ impl Clock {
                 let r = self.lanes.handle(WHO, Request::Do { steps, brief: false }).0;
                 saved::note(&name, from.elapsed().as_secs_f64(), r.ok, &r.text);
                 self.keep(&name, &format!("{}_{name}_{}{}", at.replace(':', "").replace(' ', "_"), t.tried + 1, if r.ok { "" } else { STUCK }), &r.text);
-                if r.ok { Ok(()) } else { Err(r.text) }
+                if r.ok { Ok(saved::ended(&r.text).map(str::to_string)) } else { Err(r.text) }
             });
-            let Err(e) = r else {
-                t.left.remove(0);
-                (t.done, t.tried) = (t.done + 1, 0);
-                continue;
+            let e = match r {
+                Err(e) => e,
+                Ok(end) => {
+                    // 사용자가 봐야 할 것이라 나머지가 끝나기를 기다리지 않고 알린다
+                    if let Some(w) = end { self.desk.tell(&name, &w, false); t.notes.push(format!("{name}: {w}")); }
+                    t.left.remove(0);
+                    (t.done, t.tried) = (t.done + 1, 0);
+                    continue;
+                }
             };
             t.why = format!("{name}: {}", saved::stuck(&e).1);
             // 사용자가 멈췄거나 승인을 기다리면 이번에는 거기까지다
@@ -340,7 +346,7 @@ impl Clock {
     fn end(&self, mem: &mut Mem, name: &str, t: Turn) {
         let ok = t.bad.is_empty();
         let text = if ok { format!("{}개 됨 ({:.0}초)", t.done, t.secs) } else { format!("{}{}", if t.done > 0 { format!("{}개 됨 · ", t.done) } else { String::new() }, t.bad.join(" · ")) };
-        let text = if t.stuck.is_empty() { text } else { format!("{text} · {}", t.stuck) };
+        let text = std::iter::once(text).chain(t.notes).chain(Some(t.stuck).filter(|s| !s.is_empty())).collect::<Vec<_>>().join(" · ");
         self.close(mem, name, t.day, if ok { "완료" } else if t.bad.last().is_some_and(|b| b == NO) { "거절" } else { "다시 확인" }, text);
     }
 

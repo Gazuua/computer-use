@@ -103,6 +103,8 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub wait: Option<u64>,
     /// 여럿이면 하나라도
     #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<Lines>,
+    /// if나 unless가 맞으면 이 말을 남기고 거기서 끝낸다. 실패가 아니고, 남은 단계는 하지 않는다
+    #[serde(skip_serializing_if = "Option::is_none")] pub stop: Option<String>,
     /// 이 단계들을 되풀이한다. 아래의 each부터 max까지는 여기에만 쓴다
     #[serde(skip_serializing_if = "Option::is_none")] pub repeat: Option<Vec<Step>>,
     /// 바퀴마다 이 줄에 맞는 것을 아직 안 누른 것부터 하나씩 누른다. 안 보이면 아래로 밀고, 더 없으면 끝
@@ -167,6 +169,7 @@ impl Step {
         add(self.open.is_some(), "open");
         add(self.close.is_some(), "close");
         add(self.wait_for.is_some(), "wait_for");
+        add(self.stop.is_some(), "stop");
         add(self.repeat.is_some(), "repeat");
         // 다른 동작과 같이 쓰면 그것이 나타나기를 기다리는 최대 시간이다
         if self.wait.is_some() && v.is_empty() { v.push("wait"); }
@@ -180,11 +183,13 @@ impl Step {
         if far(&self.off) || self.off.is_some() && !matches!(self.click.as_ref().or(self.drag.as_ref()), Some(Target::Ref(_))) { return Err("off는 글을 가리키는 click이나 drag에 [가로 %, 세로 %]. -100부터 100까지".into()); }
         if far(&self.by) || self.by.is_some() && (self.drag.is_none() || self.to.is_some()) { return Err("by는 drag에 to 대신 [가로 %, 세로 %]. -100부터 100까지".into()); }
         if self.r#else.is_some() && self.wait_for.is_none() { return Err("else는 wait_for와 함께 씀".into()); }
+        if self.stop.is_some() && self.r#if.is_none() && self.unless.is_none() { return Err("stop은 if나 unless와 함께 씀".into()); }
         let Some(inner) = &self.repeat else {
             let only = self.each.is_some() || self.max.is_some() || self.within.is_some() || self.via.is_some() || [&self.beside, &self.except, &self.below, &self.on, &self.not_on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
             return if only { Err("each beside except below within via on not_on clear until max는 repeat에만 씀".into()) } else { Ok(v) };
         };
         if inner.iter().any(|s| s.repeat.is_some()) { return Err("repeat 안에 repeat를 넣을 수 없음".into()); }
+        if inner.iter().chain(self.via.iter().flatten()).any(|s| s.stop.is_some()) { return Err("stop은 repeat 안에 넣을 수 없음".into()); }
         for (i, s) in inner.iter().enumerate() { s.verb().map_err(|e| format!("repeat의 {}번째: {e}", i + 1))?; }
         if self.each.is_none() && inner.is_empty() { return Err("되풀이할 단계가 없음".into()); }
         // 무엇이 있는 화면에서 누를지 모르면 엉뚱한 화면의 같은 글도 누른다
@@ -253,6 +258,8 @@ mod tests {
             (r#"{"drag":"text \"a\"","to":"text \"b\"","by":[5,0]}"#, "by는"),
             (r#"{"click":"text \"a\"","by":[5,0]}"#, "by는"),
             (r#"{"wait":5,"else":"a"}"#, "else는"),
+            (r#"{"stop":"a"}"#, "stop은 if나"),
+            (r#"{"repeat":[{"stop":"a","if":"text \"b\""}]}"#, "stop은 repeat"),
             (r#"{"repeat":[{"wait":1}],"except":"text \"a\""}"#, "each와 함께"),
         ] { let e = ok(s).unwrap_err(); assert!(e.contains(why), "{s}: {e}"); }
     }

@@ -85,6 +85,7 @@ try {
   put('다섯', { about: '다섯', steps: [{ open: '은행', in: 'phone' }, { wait_for: 'text "없는 글"', in: 'phone', wait: 20000 }] });
   put('여섯', { about: '여섯', steps: [{ open: '은행', in: 'phone' }, { repeat: [{ key: 'back', if: 'text "없는 글"', in: 'phone' }], until: 'text "없는 글"', max: 2, wait: 20000 }] });
   put('일곱', { about: '일곱', steps: [{ open: '은행', in: 'phone' }, { click: 'text "모으기 이자"', in: 'phone' }, { wait_for: ['text "없는 글"', 'text "확인"'], in: 'phone' }] });
+  put('여덟', { about: '여덟', steps: [{ open: '가게', in: 'phone' }, { stop: '안 나올 말', if: 'button "없는 단추"', in: 'phone' }, { stop: '직접 볼 것이 있음', if: 'button "받기"', in: 'phone' }, { click: 'button "받기"', in: 'phone' }] });
   put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
 
   // 정하기
@@ -189,8 +190,8 @@ try {
   check('저장한 명령의 줄이 어느 화면에서 보였는지', r.code === 0 && r.out.split('\n').slice(1).join() === `text "모으기 이자"  ${at[0]},text "없는 글"  안 보임,text "확인"  ${at[1]}`, r.out);
   check('명령에 없는 줄도 대 봄', (await pc('film', '일곱', 'text "사과 이야기"')).out.endsWith(`text "사과 이야기"  ${at[1]}`));
   check('그 화면에서 읽은 것', (await pc('film', '일곱', at[0])).out.includes('text "512,340원"') && (await pc('film')).out.endsWith(`${seen[0]}  2장`));
-  r = await pc('film', '여덟');
-  check('남긴 것이 없으면 알림', r.code !== 0 && r.out === '여덟: 남긴 화면이 없음', r.out);
+  r = await pc('film', '아홉');
+  check('남긴 것이 없으면 알림', r.code !== 0 && r.out === '아홉: 남긴 화면이 없음', r.out);
 
   // 헤매는 것을 보고 사용자가 멈추면
   wipe(); world.clear(); world.pic = 'visit';
@@ -243,6 +244,21 @@ try {
   check('승인한 직후면 쓰던 앱에서도 시작하고, 안 되면 바로 한 번 더', n?.ok && world.opened.join() === '가게,가게' && Date.now() - t < 600 * UNIT, [n, world.opened, Date.now() - t]);
   // 홈으로: 시작 · 막힘 · 다시 시작 · 끝
   check('방금 폰을 쓴 것이 우리면 기다리지 않음', world.left[2] - world.left[1] < 40 * UNIT, world.left.map((x) => x - world.left[0]));
+
+  // 시작 · 막힘 · 다시 · 막힘 · 다음 명령 · 끝
+  world.clear(); world.broken = 4;
+  plan('넘김', { ask: true, run: ['하나', '둘'] });
+  c = await asked('넘김'); await sign(c); n = await news('넘김');
+  check('두 번 안 돼 다음 명령으로 넘어갈 때도 기다리지 않음', n?.place.startsWith('1개 됨 · 하나: button') && world.opened.join() === '가게,가게,둘째 가게' && world.left.length === 6 && world.left[4] - world.left[3] < 40 * UNIT, [n, world.opened, world.left.map((x) => x - world.left[0])]);
+
+  // 명령이 할 일이 아니라고 스스로 끝내면
+  world.clear(); wipe();
+  plan('끝냄', { ask: true, run: ['여덟', '둘'] });
+  c = await asked('끝냄'); await sign(c);
+  const early = await news('여덟'), yet = ran()['끝냄'];
+  n = await news('끝냄');
+  check('stop은 그 자리에서 끝내고 나머지를 기다리지 않고 알림', early?.place === '직접 볼 것이 있음' && early.end === '다시 확인' && !yet && !world.pressed.length, [early, yet, world.pressed]);
+  check('실패가 아니라 다시 하지 않고 이어서 다음 명령', n?.ok && /^2개 됨 \(\d+초\) · 여덟: 직접 볼 것이 있음$/.test(n.place) && world.opened.join() === '가게,둘째 가게' && world.homes === 2 && kept().every(([d]) => !d.endsWith('_막힘')), [n, world.opened, world.homes]);
 
   world.clear();
   plan('싫음', { ask: true, run: ['하나'] });
@@ -308,9 +324,9 @@ try {
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
   r = await pc('sheet', '루틴');
-  check('결과가 표에 쌓임', r.out.split('\n').length === 14 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  check('결과가 표에 쌓임', r.out.split('\n').length === 16 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
   r = await pc('sheet', '명령 기록');
-  check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out), r.out);
+  check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out) && / \| 여덟 \| 완료 \| [\d.]+초 \| 직접 볼 것이 있음$/m.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();
 } finally {
   for (const k of kids) k.kill();

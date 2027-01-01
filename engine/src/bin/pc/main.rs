@@ -38,10 +38,10 @@ pc status
 
 <창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부. 휴대폰은 phone.
 단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
-      focus open close wait wait_for / 좌표를 쓸 때는 in
+      focus open close wait wait_for stop / 좌표를 쓸 때는 in
 번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
     창은 앱 \"제목\". 나타날 때까지 기다리고, 하나로 정해지지 않으면 멈춤
-    unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도, else: 안 나타나면 이 말로 멈춤 / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
+    unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도, else: 안 나타나면 이 말로 멈춤 / stop: if가 맞으면 이 말을 남기고 거기서 끝냄(실패 아님) / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
 되풀이: {\"repeat\":[단계], \"until\":\"끝낼 줄\", \"clear\":\"닫을 단추\", \"on\":\"이 화면에서만\", \"max\":10}
     폰의 목록은 \"each\":\"text \\\"*원\\\"\"를 더하면 하나씩 들어갔다 나옴. beside(옆에 이것이 있는 것만) except(이것은 빼고)
     below와 within(이 줄 아래, 화면 높이의 % 안에 있는 것만) via(목록을 벗어났을 때 다시 들어가는 단계. 저마다 if)

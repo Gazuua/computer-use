@@ -20,6 +20,7 @@ use crate::phone::{Phone, random_hex};
 use crate::pick::Pick;
 use crate::policy::{Gate, Policy, To, is_secret, strictest, wipes_disk};
 use crate::proto::{Request, Response, Step, Target};
+use crate::saved::ENDED;
 use crate::uia::{El, Told, Uia, squeeze};
 use crate::win::{self, Hwnd, Win};
 use consent::{Consent, Pending, facts, is_money, presses};
@@ -398,15 +399,20 @@ impl Worker {
             let r = verb.clone().and_then(|_| halted()).and_then(|_| self.once(s));
             let v = verb.unwrap_or("?");
             self.record(v, &r);
+            let left = match steps.len() - i - 1 { 0 => None, n => Some(format!("남은 {n}개는 실행하지 않음")) };
             match r {
+                Ok(m) if s.stop.is_some() && ![replay::HERE, replay::NONE].contains(&m.as_str()) => {
+                    out.push(format!("{}{ENDED}{m}", from + i + 1));
+                    out.extend(left);
+                    break;
+                }
                 Ok(m) => out.push(format!("{} {v}: {m}", from + i + 1)),
                 Err(e) => {
                     out.push(match self.wanted.take() {
                         Some(need) => format!("{} {v} 멈춤: {}", from + i + 1, self.hold(need, &steps[i..])),
                         None => format!("{} {v} 실패: {e}", from + i + 1),
                     });
-                    let left = steps.len() - i - 1;
-                    if left > 0 { out.push(format!("남은 {left}개는 실행하지 않음")); }
+                    out.extend(left);
                     ok = false;
                     break;
                 }

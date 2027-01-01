@@ -62,6 +62,7 @@ fn tools() -> Value {
     });
     // 위에 다 적으면 json!의 한도를 넘는다
     let more = &mut step["properties"];
+    more["stop"] = text("if와 함께: 그 줄이 보이면 이 말을 남기고 거기서 끝낸다. 실패가 아니고 남은 단계는 하지 않는다");
     more["below"] = many("each 가운데 이 줄보다 아래, within(화면 높이의 %) 안에 있는 것만");
     more["within"] = json!({ "type": "integer", "description": "below와 함께" });
     more["not_on"] = many("이 줄이 보이면 on이 보여도 그 화면이 아니다. 목록과 앞 화면에 같은 말이 있을 때");

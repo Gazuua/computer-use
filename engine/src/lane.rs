@@ -146,9 +146,10 @@ impl Lanes {
             let n = steps.len();
             let (r, _) = self.send(lane, who, Request::Do { steps, brief }, from, first);
             from += n;
-            text.push(r.text);
             ok = r.ok;
-            if !ok {
+            let over = !ok || crate::saved::ended(&r.text).is_some();
+            text.push(r.text);
+            if over {
                 // 승인을 받아도 이어서 하는 것은 같은 곳의 단계까지다
                 if from < all { text.push(format!("그 뒤 {}의 {}개도 실행하지 않음", if lane == Lane::Pc { "폰" } else { "PC" }, all - from)); }
                 break;
@@ -214,5 +215,14 @@ mod tests {
         // a는 PC를, b는 폰을 쓰던 중이다
         assert_eq!(l.handle("b", Request::Do { steps: steps(r#"[{"type":"x"}]"#), brief: false }).0.text, "10:0");
         assert_eq!(l.handle("a", Request::Do { steps: steps(r#"[{"type":"x"},{"click":"p1"}]"#), brief: false }).0.text, "300:0\n10:1");
+    }
+
+    /// PC에서 `stop`으로 끝나면 폰의 단계도 하지 않는다.
+    #[test]
+    fn stop_ends_the_other_place_too() {
+        let (l, a, _b) = Lanes::new(Arc::new(Desk::new()), Arc::default());
+        std::thread::spawn(move || for j in a { let _ = j.back.send((Response { ok: true, text: "1 stop 끝냄: 쉬는 날".into(), bytes: 0 }, vec![])); });
+        let r = l.handle("a", Request::Do { steps: steps(r#"[{"stop":"쉬는 날","if":"text \"a\""},{"click":"p1"}]"#), brief: false }).0;
+        assert_eq!((r.ok, r.text.as_str()), (true, "1 stop 끝냄: 쉬는 날\n그 뒤 폰의 1개도 실행하지 않음"));
     }
 }
