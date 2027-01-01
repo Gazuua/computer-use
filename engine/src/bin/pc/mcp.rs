@@ -63,6 +63,8 @@ fn tools() -> Value {
     // 위에 다 적으면 json!의 한도를 넘는다
     let more = &mut step["properties"];
     more["stop"] = text("if와 함께: 그 줄이 보이면 이 말을 남기고 거기서 끝낸다. 실패가 아니고 남은 단계는 하지 않는다");
+    more["sum"] = text("폰만. 이 줄(text \"+*원\")에 맞는 금액 가운데 옆에 beside가 있고 until보다 위에 있는 것을 더해 기억한다. max(원)보다 많으면 멈추고, 0이면 else의 말을 남기고 거기서 끝낸다");
+    more["dial"] = json!({ "type": "boolean", "description": "폰만. 앞의 sum이 기억한 금액을 화면의 숫자판으로 누르고, 그 금액이 화면에 나왔는지 본다. 다르면 멈춘다" });
     more["below"] = many("each 가운데 이 줄보다 아래, within(화면 높이의 %) 안에 있는 것만");
     more["within"] = json!({ "type": "integer", "description": "below와 함께" });
     more["not_on"] = many("이 줄이 보이면 on이 보여도 그 화면이 아니다. 목록과 앞 화면에 같은 말이 있을 때");

@@ -7,6 +7,7 @@ mod photo;
 mod ready;
 mod replay;
 mod rounds;
+mod sum;
 mod tidy;
 mod web;
 
@@ -391,6 +392,8 @@ impl Worker {
             self.me.web.start();
         }
         self.tidy_ready(steps);
+        // 앞의 일에서 더한 금액을 이어 쓰지 않는다
+        *self.droid_sum() = None;
         let mut out = vec![];
         let mut ok = true;
         for (i, s) in steps.iter().enumerate() {
@@ -401,7 +404,7 @@ impl Worker {
             self.record(v, &r);
             let left = match steps.len() - i - 1 { 0 => None, n => Some(format!("남은 {n}개는 실행하지 않음")) };
             match r {
-                Ok(m) if s.stop.is_some() && ![replay::HERE, replay::NONE].contains(&m.as_str()) => {
+                Ok(m) if (s.stop.is_some() || s.sum.is_some() && self.droid_sum().is_none()) && ![replay::HERE, replay::NONE].contains(&m.as_str()) => {
                     out.push(format!("{}{ENDED}{m}", from + i + 1));
                     out.extend(left);
                     break;
@@ -604,7 +607,7 @@ impl Worker {
     fn step(&mut self, s: &Step) -> R<String> {
         if s.repeat.is_some() { return self.repeat(s); }
         if self.lane == Lane::Phone && s.verbs() != ["wait"] { return self.droid_step(s); }
-        if s.off.is_some() || s.by.is_some() { return Err("off와 by는 아직 폰에서만 됨".into()); }
+        if s.off.is_some() || s.by.is_some() || s.sum.is_some() || s.dial { return Err("off, by, sum, dial은 아직 폰에서만 됨".into()); }
         if s.r#as.is_some() && match &s.r#in { Some(t) => self.tab_spec(t)?, None => self.me.web.cur }.is_some() { return Err(photo::NO_AS.into()); }
         if let Some(r) = self.web_step(s) { self.me.aim = None; return r; }
         for (t, right, times) in [(&s.click, false, 1), (&s.double, false, 2), (&s.right, true, 1)] {

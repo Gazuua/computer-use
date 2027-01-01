@@ -86,6 +86,7 @@ try {
   put('여섯', { about: '여섯', steps: [{ open: '은행', in: 'phone' }, { repeat: [{ key: 'back', if: 'text "없는 글"', in: 'phone' }], until: 'text "없는 글"', max: 2, wait: 20000 }] });
   put('일곱', { about: '일곱', steps: [{ open: '은행', in: 'phone' }, { click: 'text "모으기 이자"', in: 'phone' }, { wait_for: ['text "없는 글"', 'text "확인"'], in: 'phone' }] });
   put('여덟', { about: '여덟', steps: [{ open: '가게', in: 'phone' }, { stop: '안 나올 말', if: 'button "없는 단추"', in: 'phone' }, { stop: '직접 볼 것이 있음', if: 'button "받기"', in: 'phone' }, { click: 'button "받기"', in: 'phone' }] });
+  put('아홉', { about: '아홉', steps: [{ open: '둘째 가게', in: 'phone' }, { wait: 1000, in: 'phone' }] }); // 도는 동안 앞의 알림을 볼 틈
   put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
 
   // 정하기
@@ -253,7 +254,7 @@ try {
 
   // 명령이 할 일이 아니라고 스스로 끝내면
   world.clear(); wipe();
-  plan('끝냄', { ask: true, run: ['여덟', '둘'] });
+  plan('끝냄', { ask: true, run: ['여덟', '아홉'] });
   c = await asked('끝냄'); await sign(c);
   const early = await news('여덟'), yet = ran()['끝냄'];
   n = await news('끝냄');

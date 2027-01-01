@@ -508,6 +508,30 @@ try {
   check('찾는 동안 늦게 뜬 창도 닫고 누름', late.in && late.shut === 1 && o.includes('번 하고 끝남') && Date.now() - t3 < 5000, JSON.stringify(late) + o);
   world.tour = null;
 
+  // 그날그날 다른 금액을 더해 화면의 숫자판으로 누른다
+  const safe = { at: 'list', rows: [], typed: '', lose: 0, sent: [] };
+  const say = (i, t, x, y, f = '') => ({ i, p: 0, c: f ? 'Button' : 'TextView', t, b: [x, y, x + 300, y + 60], f });
+  const digit = (k) => [100 + (k % 3) * 300, 900 + Math.floor(k / 3) * 150], cells = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '0', '지움'];
+  world.tour = (j) => {
+    if (j.op === 'state') return { pkg: 'com.coin.test', app: '저금통', locked: false };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.coin.test', app: '저금통', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, ...(safe.at === 'list'
+      ? [say(2, '꺼내기', 0, 100, 'c'), ...safe.rows.flatMap(([a, b], k) => [say(20 + k * 2, a, 0, 300 + k * 150), say(21 + k * 2, b, 600, 300 + k * 150)])]
+      : [say(3, safe.typed ? Number(safe.typed).toLocaleString('ko-KR') + '원' : '얼마를 꺼낼까요?', 0, 300), ...cells.map((c, k) => say(50 + k, c, ...digit(k), 'c')), say(4, '확인', 0, 1700, 'c')])] };
+    if (j.op === 'act') { if (j.node === 2) { safe.at = 'pad'; safe.typed = ''; } if (j.node === 4) { safe.sent.push(safe.typed); safe.at = 'list'; safe.rows.unshift(['꺼냄', '-1원']); } return null; }
+    if (j.op === 'touch') { const [x, y] = j.path[0], k = cells.findIndex((_, k) => { const [a, b] = digit(k); return x >= a && x < a + 300 && y >= b && y < b + 60; }); if (safe.lose && !--safe.lose) return null; if (k >= 0) safe.typed += cells[k]; return null; }
+  };
+  const take = [{ sum: 'text "+*원"', beside: 'text "용돈"', until: 'text "꺼냄"', max: 5000, else: '꺼낼 것이 없음' }, { click: 'button "꺼내기"' }, { dial: true }, { click: 'button "확인"' }];
+  const fresh = async (rows, lose = 0) => { Object.assign(safe, { at: 'list', rows, typed: '', lose, sent: [] }); await sleep(400); await pc('look', 'phone'); return did(...take); };
+  o = await fresh([['용돈', '+1,099원'], ['세뱃돈', '+50,000원'], ['용돈', '+200원'], ['꺼냄', '-500원'], ['용돈', '+500원']]);
+  check('마지막으로 꺼낸 뒤의 용돈만 더해 누름', safe.sent.join() === '1299' && o.includes('3 dial: 1,299원 누름'), JSON.stringify(safe) + o);
+  o = await did(...take);
+  check('다시 돌려도 두 번 꺼내지 않음', safe.sent.length === 1 && o.includes('1 stop 끝냄: 꺼낼 것이 없음'), JSON.stringify(safe) + o);
+  o = await fresh([['용돈', '+5,001원'], ['꺼냄', '-500원']]);
+  check('정해 둔 금액보다 많으면 멈춤', !safe.sent.length && safe.at === 'list' && o.includes('sum 실패') && o.includes('5,000원보다 많아'), JSON.stringify(safe) + o);
+  o = await fresh([['용돈', '+1,099원'], ['꺼냄', '-500원']], 2);
+  check('숫자 하나가 빠지면 확인을 누르지 않음', !safe.sent.length && safe.typed === '199' && o.includes('dial 실패') && o.includes('화면에는 199원'), JSON.stringify(safe) + o);
+  world.tour = null;
+
   // 줄마다 단추가 있는 목록. 하고 오면 단추가 「참여 완료」로 바뀐다
   const list = { rows: [], in: 0, went: [] };
   const line = (i, t, x, y, f = '') => ({ i, p: 1, c: f ? 'Button' : 'TextView', t, b: [x, y, x + 300, y + 60], f });

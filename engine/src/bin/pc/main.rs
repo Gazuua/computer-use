@@ -38,7 +38,7 @@ pc status
 
 <창>은 w번호, 앱 이름, 제목 일부 중 하나. 크롬 탭은 t번호, 제목이나 주소 일부. 휴대폰은 phone.
 단계: click double right hover scroll(amount) drag(to) / set(text) type(into) key
-      focus open close wait wait_for stop / 좌표를 쓸 때는 in
+      focus open close wait wait_for stop sum dial / 좌표를 쓸 때는 in
 번호 대신 look에 보이는 줄로도 가리킴: button \"전송\" / item \"홍길동, *\" / edit = \"\" / button \"닫기\" #2/3
     창은 앱 \"제목\". 나타날 때까지 기다리고, 하나로 정해지지 않으면 멈춤
     unless: 이 줄이 이미 보이면 건너뜀 / if: 이 줄이 보일 때만 / wait_for: 여럿 적으면 하나라도, else: 안 나타나면 이 말로 멈춤 / stop: if가 맞으면 이 말을 남기고 거기서 끝냄(실패 아님) / close에 \"new\":true: 이번에 새로 뜬 것만 닫음
@@ -46,6 +46,8 @@ pc status
     폰의 목록은 \"each\":\"text \\\"*원\\\"\"를 더하면 하나씩 들어갔다 나옴. beside(옆에 이것이 있는 것만) except(이것은 빼고)
     below와 within(이 줄 아래, 화면 높이의 % 안에 있는 것만) via(목록을 벗어났을 때 다시 들어가는 단계. 저마다 if)
     not_on(이 줄이 보이면 on이 보여도 그 화면이 아님)
+금액(폰만): {\"sum\":\"text \\\"+*원\\\"\", \"beside\":\"옆의 줄\", \"until\":\"이 줄 위까지만\", \"max\":5000, \"else\":\"0이면 이 말을 남기고 끝냄\"}으로 더해 기억하고
+    {\"dial\":true}로 화면의 숫자판에 누름. 화면에 그 금액이 안 나오면 멈춤
 탭: open에 주소를 주면 탭을 뒤에 엶(in을 주면 그 탭에서). 뒤에 있는 탭도 그대로 다룸
     key alt+left(뒤로) f5 ctrl+w(닫기) / \"mouse\":true면 앞에 두고 진짜 마우스·키보드로 (앱도 같음)
     예/아니요를 묻는 페이지는 뒤에 있으면 크롬이 아니요로 넘기므로 먼저 focus

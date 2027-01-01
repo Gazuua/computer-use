@@ -19,8 +19,8 @@ pub struct Saved {
 }
 
 /// 요소·창·탭을 가리키는 값
-const PLACES: [&str; 23] = [
-    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "below", "on", "not_on", "clear", "until",
+const PLACES: [&str; 24] = [
+    "click", "double", "right", "hover", "drag", "scroll", "to", "into", "set", "in", "focus", "close", "unless", "wait_for", "if", "each", "beside", "except", "below", "on", "not_on", "clear", "until", "sum",
 ];
 /// 줄을 여럿 적을 수 있는 것
 const MANY: [&str; 10] = ["unless", "wait_for", "if", "beside", "except", "below", "on", "not_on", "clear", "until"];
@@ -261,7 +261,7 @@ mod tests {
     /// 단계에 새 이름을 넣으면 가리키는 것인지 아닌지 여기서 정하게 한다.
     #[test]
     fn every_step_word_is_sorted() {
-        let rest = ["type", "key", "open", "wait", "repeat", "via", "within", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else", "stop"];
+        let rest = ["type", "key", "open", "wait", "repeat", "via", "within", "max", "text", "amount", "mouse", "new", "as", "off", "by", "else", "stop", "dial"];
         let mut v: Vec<&str> = PLACES.iter().copied().chain(rest).collect();
         let mut all = step_words();
         v.sort();

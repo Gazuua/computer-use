@@ -105,6 +105,10 @@ pub struct Step {
     #[serde(skip_serializing_if = "Option::is_none")] pub wait_for: Option<Lines>,
     /// if나 unless가 맞으면 이 말을 남기고 거기서 끝낸다. 실패가 아니고, 남은 단계는 하지 않는다
     #[serde(skip_serializing_if = "Option::is_none")] pub stop: Option<String>,
+    /// 폰만. beside가 옆에 있고 until보다 위에 있는 이 금액들을 더해 기억한다. max보다 많으면 멈추고, 0이면 else의 말을 남기고 끝낸다
+    #[serde(skip_serializing_if = "Option::is_none")] pub sum: Option<String>,
+    /// 폰만. sum의 금액을 화면의 숫자판으로 누르고, 그 금액이 화면에 나왔는지 본다
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub dial: bool,
     /// 이 단계들을 되풀이한다. 아래의 each부터 max까지는 여기에만 쓴다
     #[serde(skip_serializing_if = "Option::is_none")] pub repeat: Option<Vec<Step>>,
     /// 바퀴마다 이 줄에 맞는 것을 아직 안 누른 것부터 하나씩 누른다. 안 보이면 아래로 밀고, 더 없으면 끝
@@ -170,6 +174,8 @@ impl Step {
         add(self.close.is_some(), "close");
         add(self.wait_for.is_some(), "wait_for");
         add(self.stop.is_some(), "stop");
+        add(self.sum.is_some(), "sum");
+        add(self.dial, "dial");
         add(self.repeat.is_some(), "repeat");
         // 다른 동작과 같이 쓰면 그것이 나타나기를 기다리는 최대 시간이다
         if self.wait.is_some() && v.is_empty() { v.push("wait"); }
@@ -182,14 +188,19 @@ impl Step {
         let far = |p: &Option<[i32; 2]>| p.is_some_and(|p| p.iter().any(|n| !(-100..=100).contains(n)));
         if far(&self.off) || self.off.is_some() && !matches!(self.click.as_ref().or(self.drag.as_ref()), Some(Target::Ref(_))) { return Err("off는 글을 가리키는 click이나 drag에 [가로 %, 세로 %]. -100부터 100까지".into()); }
         if far(&self.by) || self.by.is_some() && (self.drag.is_none() || self.to.is_some()) { return Err("by는 drag에 to 대신 [가로 %, 세로 %]. -100부터 100까지".into()); }
-        if self.r#else.is_some() && self.wait_for.is_none() { return Err("else는 wait_for와 함께 씀".into()); }
+        if self.r#else.is_some() && self.wait_for.is_none() && self.sum.is_none() { return Err("else는 wait_for나 sum과 함께 씀".into()); }
         if self.stop.is_some() && self.r#if.is_none() && self.unless.is_none() { return Err("stop은 if나 unless와 함께 씀".into()); }
+        if self.sum.is_some() {
+            // 셋 가운데 하나라도 없으면 엉뚱한 금액을 더하거나 끝없이 더한다
+            if self.beside.is_none() || self.until.is_none() || self.max.is_none() { return Err("sum에는 beside, until, max가 모두 필요함".into()); }
+            return if self.each.is_some() || self.within.is_some() || self.via.is_some() || [&self.except, &self.below, &self.on, &self.not_on, &self.clear].into_iter().any(|l| l.is_some()) { Err("sum에는 beside, until, max, else만 함께 씀".into()) } else { Ok(v) };
+        }
         let Some(inner) = &self.repeat else {
             let only = self.each.is_some() || self.max.is_some() || self.within.is_some() || self.via.is_some() || [&self.beside, &self.except, &self.below, &self.on, &self.not_on, &self.clear, &self.until].into_iter().any(|l| l.is_some());
             return if only { Err("each beside except below within via on not_on clear until max는 repeat에만 씀".into()) } else { Ok(v) };
         };
         if inner.iter().any(|s| s.repeat.is_some()) { return Err("repeat 안에 repeat를 넣을 수 없음".into()); }
-        if inner.iter().chain(self.via.iter().flatten()).any(|s| s.stop.is_some()) { return Err("stop은 repeat 안에 넣을 수 없음".into()); }
+        if inner.iter().chain(self.via.iter().flatten()).any(|s| s.stop.is_some() || s.sum.is_some() || s.dial) { return Err("stop은 repeat 안에 넣을 수 없음. sum과 dial도 같음".into()); }
         for (i, s) in inner.iter().enumerate() { s.verb().map_err(|e| format!("repeat의 {}번째: {e}", i + 1))?; }
         if self.each.is_none() && inner.is_empty() { return Err("되풀이할 단계가 없음".into()); }
         // 무엇이 있는 화면에서 누를지 모르면 엉뚱한 화면의 같은 글도 누른다
@@ -242,6 +253,8 @@ mod tests {
         assert_eq!(ok(r#"{"each":"text \"*원\"","on":"text \"a\"","beside":"text \"b\"","repeat":[{"wait":10}]}"#), Ok("repeat"));
         assert_eq!(ok(r#"{"each":"text \"a\"","on":"text \"b\"","below":"text \"c\"","within":30,"via":[{"click":"text \"d\"","if":"text \"d\""}],"repeat":[]}"#), Ok("repeat"));
         assert_eq!(ok(r#"{"each":"text \"a\"","on":"text \"b\"","not_on":"text \"c\"","via":[{"repeat":[{"wait":1}],"until":"text \"d\"","if":"text \"c\""}],"repeat":[]}"#), Ok("repeat"));
+        assert_eq!(ok(r#"{"sum":"text \"+*원\"","beside":"text \"a\"","until":"text \"b\"","max":5000,"else":"c"}"#), Ok("sum"));
+        assert_eq!(ok(r#"{"dial":true}"#), Ok("dial"));
         for (s, why) in [
             (r#"{"each":"text \"a\"","on":"text \"b\"","below":"text \"c\"","repeat":[]}"#, "함께 씀"),
             (r#"{"each":"text \"a\"","on":"text \"b\"","via":[{"click":"text \"d\""}],"repeat":[]}"#, "via의 1번째"),
@@ -259,6 +272,10 @@ mod tests {
             (r#"{"click":"text \"a\"","by":[5,0]}"#, "by는"),
             (r#"{"wait":5,"else":"a"}"#, "else는"),
             (r#"{"stop":"a"}"#, "stop은 if나"),
+            (r#"{"sum":"text \"+*원\"","beside":"text \"a\"","until":"text \"b\""}"#, "모두 필요"),
+            (r#"{"sum":"text \"+*원\"","beside":"text \"a\"","until":"text \"b\"","max":9,"on":"text \"c\""}"#, "만 함께"),
+            (r#"{"repeat":[{"dial":true}]}"#, "dial도"),
+            (r#"{"dial":true,"max":3}"#, "repeat에만"),
             (r#"{"repeat":[{"stop":"a","if":"text \"b\""}]}"#, "stop은 repeat"),
             (r#"{"repeat":[{"wait":1}],"except":"text \"a\""}"#, "each와 함께"),
         ] { let e = ok(s).unwrap_err(); assert!(e.contains(why), "{s}: {e}"); }

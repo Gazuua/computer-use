@@ -102,6 +102,8 @@ pub(super) struct Mine {
     scale: f64,
     /// 이번에 보낸 단계들을 시작할 때 화면이 보여 준 그대로인지 봤다
     sure: bool,
+    /// 더해서 기억한 금액 (sum.rs)
+    sum: Option<u64>,
     /// 새로 뜬 앱을 가려낼 때 견줄 것 (tidy.rs)
     before: Option<super::tidy::Before>,
 }
@@ -129,7 +131,7 @@ fn is_bare(items: &[Item], wide: i32, tall: i32) -> bool {
     items.iter().all(|e| e.name.is_empty() && e.value.is_empty() && e.kind != "edit" || wide > 0 && cover(e))
 }
 
-fn is_pin_pad(items: &[(u32, Item)]) -> bool {
+pub(super) fn is_pin_pad(items: &[(u32, Item)]) -> bool {
     let digits: HashSet<&str> = items.iter().map(|(_, e)| e.name.as_str()).filter(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit()).collect();
     digits.len() == 10 && items.iter().any(|(_, e)| is_secret(&e.name) || e.name.contains("암호"))
 }
@@ -374,6 +376,8 @@ impl Worker {
     /// 지금 앞에 있는 앱. 화면을 읽지 않아 빠르다
     pub(super) fn droid_front(&mut self) -> R<String> { Ok(self.droid("state", json!({}))?["pkg"].as_str().unwrap_or("").into()) }
     pub(super) fn droid_before(&mut self) -> &mut Option<super::tidy::Before> { &mut self.me.mob.before }
+
+    pub(super) fn droid_sum(&mut self) -> &mut Option<u64> { &mut self.me.mob.sum }
 
     pub(super) fn droid_host(&self) -> String { format!("폰 · {}", self.me.mob.now.pkg) }
 
@@ -739,6 +743,8 @@ impl Worker {
         // 어느 화면에서나 같은 것은 그냥 한다
         let same = s.open.is_some() || s.focus.is_some() || s.wait_for.is_some() || s.key.as_deref().is_some_and(|k| matches!(k.to_lowercase().as_str(), "home" | "홈" | "recents" | "최근" | "notifications" | "알림"));
         if !same { self.droid_same()?; }
+        if s.sum.is_some() { return self.droid_add(s); }
+        if s.dial { return self.droid_dial(); }
         let on = match [&s.click, &s.double, &s.right, &s.hover, &s.drag, &s.scroll].into_iter().flatten().next() {
             Some(Target::At([x, y])) => {
                 let k = self.me.mob.scale;
