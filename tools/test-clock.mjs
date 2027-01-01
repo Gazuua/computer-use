@@ -87,6 +87,9 @@ try {
   put('일곱', { about: '일곱', steps: [{ open: '은행', in: 'phone' }, { click: 'text "모으기 이자"', in: 'phone' }, { wait_for: ['text "없는 글"', 'text "확인"'], in: 'phone' }] });
   put('여덟', { about: '여덟', steps: [{ open: '가게', in: 'phone' }, { stop: '안 나올 말', if: 'button "없는 단추"', in: 'phone' }, { stop: '직접 볼 것이 있음', if: 'button "받기"', in: 'phone' }, { click: 'button "받기"', in: 'phone' }] });
   put('아홉', { about: '아홉', steps: [{ open: '둘째 가게', in: 'phone' }, { wait: 1000, in: 'phone' }] }); // 도는 동안 앞의 알림을 볼 틈
+  fs.copyFileSync(path.resolve(import.meta.dirname, '../commands/_pc.py'), path.join(tmp, 'commands/_pc.py'));
+  fs.writeFileSync(path.join(saved, '열.py'), '"""열"""\nimport ctypes\nfrom _pc import do\ndo({"open": "가게", "in": "phone"})\nprint("둘째 줄부터")\nprint("하나 적음", "관리자" if ctypes.windll.shell32.IsUserAnAdmin() else "보통")\n');
+  fs.writeFileSync(path.join(saved, '열하나.py'), '"""열하나"""\nimport sys\nfrom _pc import look\nlook("phone")\nsys.exit("장부와 다름")\n');
   put('값', { about: '값', args: ['글'], steps: [{ type: '{글}' }] });
 
   // 정하기
@@ -261,6 +264,15 @@ try {
   check('stop은 그 자리에서 끝내고 나머지를 기다리지 않고 알림', early?.place === '직접 볼 것이 있음' && early.end === '다시 확인' && !yet && !world.pressed.length, [early, yet, world.pressed]);
   check('실패가 아니라 다시 하지 않고 이어서 다음 명령', n?.ok && /^2개 됨 \(\d+초\) · 여덟: 직접 볼 것이 있음$/.test(n.place) && world.opened.join() === '가게,둘째 가게' && world.homes === 2 && kept().every(([d]) => !d.endsWith('_막힘')), [n, world.opened, world.homes]);
 
+  // 단계로 적을 수 없는 일은 파이썬으로
+  world.clear(); wipe();
+  plan('파이썬', { ask: true, run: ['열', '열하나', '둘'] });
+  c = await asked('파이썬'); await sign(c);
+  n = await until(async () => (await board()).recent?.find((r) => r.what === '파이썬' && r.news), 20000);
+  const quiet = !(await board()).recent.some((r) => r.what === '열');
+  check('파이썬도 차례로 돌리고, 마지막 줄을 결과에 함께 적음', !n?.ok && /^2개 됨 · 열하나: 장부와 다름 · 열: 하나 적음 보통$/.test(n?.place) && quiet && world.opened.join() === '가게,둘째 가게', [n, quiet, world.opened]);
+  check('안 되면 한 번 더 하고, 본 것과 까닭을 남김', kept().filter(([d]) => d.includes('_열하나_') && d.endsWith('_막힘')).length === 2 && kept().filter(([d]) => d.includes('_열_')).length === 1, kept().map(([d]) => d));
+
   world.clear();
   plan('싫음', { ask: true, run: ['하나'] });
   c = await asked('싫음');
@@ -325,7 +337,7 @@ try {
   r = await go({ open: '가게', in: 'phone' }, { close: 'phone', new: true });
   check('안 닫히는 것은 알리고 끝냄', r.code === 0 && r.out.includes('못 닫음: 가게') && world.apps.join() === '가게,메모,메시지', [r.out, world.apps]);
   r = await pc('sheet', '루틴');
-  check('결과가 표에 쌓임', r.out.split('\n').length === 16 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
+  check('결과가 표에 쌓임', r.out.split('\n').length === 17 && r.out.includes(' | 싫음 | 거절 | 거절함') && r.out.startsWith('넣은 때 | 이름 | 상태 | 결과\n') && r.out.split('\n')[1].includes(' | 결제 | 다시 확인 | 셋: ') && r.out.includes(' | 아침 | 완료 | '), r.out);
   r = await pc('sheet', '명령 기록');
   check('명령마다 어디서 멈췄는지도', / \| 셋 \| 승인 대기 \| [\d.]+초 \| $/m.test(r.out) && / \| 하나 \| 멈춤 \| [\d.]+초 \| 2 click: button "받기" 없음$/m.test(r.out) && / \| 둘 \| 완료 \| /.test(r.out) && / \| 여덟 \| 완료 \| [\d.]+초 \| 직접 볼 것이 있음$/m.test(r.out), r.out);
   me.on = false; me.cur?.cut?.();

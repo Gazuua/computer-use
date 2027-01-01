@@ -27,6 +27,8 @@ const FRESH: u32 = 600;
 const JUST: u32 = 30;
 /// 남긴 화면을 두는 날수
 const KEPT: u64 = 7;
+/// 파이썬 하나가 쓰는 시간
+const LONG: Duration = Duration::from_secs(300);
 /// 막힌 것의 폴더 이름 끝에 붙는 글
 pub const STUCK: &str = "_막힘";
 /// 거절했을 때 결과에 적는 글
@@ -41,7 +43,7 @@ pub struct Plan {
     pub at: String,
     /// 매월 며칠. 없으면 매일
     #[serde(default, skip_serializing_if = "Option::is_none")] pub day: Option<u8>,
-    /// 차례로 돌릴 저장한 명령
+    /// 차례로 돌릴 저장한 명령. 같은 폴더의 파이썬도 된다
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub run: Vec<String>,
     /// 시작하기 전에 폰으로 물어 승인받는다
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub ask: bool,
@@ -112,7 +114,7 @@ impl Plan {
         if self.day.is_some_and(|d| !(1..=28).contains(&d)) { return Err("날짜는 1일부터 28일까지. 29일부터는 없는 달이 있음".into()); }
         if self.run.is_empty() == self.say.is_empty() { return Err("돌릴 명령이나 알릴 글 가운데 하나만".into()); }
         if self.ask && self.run.is_empty() { return Err("--ask는 돌릴 명령이 있을 때만".into()); }
-        for n in &self.run { steps(n)?; }
+        for n in &self.run { if script(n).is_none() { steps(n)?; } }
         Ok(())
     }
 
@@ -137,6 +139,56 @@ fn steps(name: &str) -> Result<Vec<Step>, String> {
     let s = load(name).map_err(|_| format!("이 PC에 저장한 명령이 아님: {name}"))?;
     if !s.args.is_empty() { return Err(format!("{name}: 값을 넣어야 하는 명령은 스스로 돌릴 수 없음")); }
     s.fill(name, &[])
+}
+
+/// 단계로 적을 수 없는 일은 같은 폴더의 파이썬으로 적는다. 이름이 같으면 저장한 단계가 먼저다.
+fn script(name: &str) -> Option<PathBuf> {
+    let d = saved::dir();
+    (!name.starts_with(['_', '.']) && !d.join(format!("{name}.json")).is_file()).then(|| d.join(format!("{name}.py"))).filter(|p| p.is_file())
+}
+
+/// 폰에서 하는 일인지. 파이썬은 폰을 가리키는 말이 적혀 있는지로 안다.
+fn on_phone(name: &str) -> bool {
+    match script(name) { Some(p) => std::fs::read_to_string(p).is_ok_and(|s| s.contains("\"phone\"")), None => load(name).is_ok_and(|s| s.places().iter().any(|p| p == "phone")) }
+}
+
+/// 파이썬을 돌린다. 엔진의 권한을 물려주지 않게 pc.exe를 거쳐 켠다. 잘 끝나면 마지막 줄을 `stop`의 말처럼 남기고, 안 되면 까닭만 준다.
+fn launch(name: &str) -> (bool, String) {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = std::env::current_exe().map(|e| e.with_file_name("pc.exe")) else { return (false, "pc.exe를 찾지 못함".into()) };
+    let mut kid = match Command::new(exe).arg(name).env("PC_WHO", WHO).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).creation_flags(NO_WINDOW).spawn() {
+        Ok(k) => k,
+        Err(e) => return (false, format!("켜지 못함: {e}")),
+    };
+    fn drain(r: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || { let mut b = vec![]; if let Some(mut r) = r { let _ = r.read_to_end(&mut b); } String::from_utf8_lossy(&b).trim().to_string() })
+    }
+    let (out, err, t) = (drain(kid.stdout.take()), drain(kid.stderr.take()), Instant::now());
+    let code = loop {
+        match kid.try_wait() { Ok(Some(c)) => break c.success(), Ok(None) => {} Err(e) => return (false, e.to_string()) }
+        if t.elapsed() > LONG {
+            // 딸린 파이썬까지 끝낸다
+            let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &kid.id().to_string()]).creation_flags(NO_WINDOW).output();
+            let _ = kid.wait();
+            return (false, format!("{}분이 지나 멈춤", LONG.as_secs() / 60));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (out, err) = (out.join().unwrap_or_default(), err.join().unwrap_or_default());
+    if code { return (true, match out.lines().last() { Some(l) => format!("{out}\n1{}{l}", saved::ENDED), None => out }); }
+    (false, reason(&err))
+}
+
+/// 파이썬이 남긴 오류에서 까닭만.
+fn reason(err: &str) -> String {
+    match err.split_once("PcError: ") {
+        Some((_, r)) => r.trim().into(),
+        None if err.contains("Traceback") => err.lines().last().unwrap_or_default().trim().into(),
+        None => err.trim().into(),
+    }
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
@@ -217,7 +269,7 @@ impl Clock {
                     t.why = "승인받지 못함".into();
                     continue;
                 }
-                let phone = t.left.iter().any(|n| load(n).is_ok_and(|s| s.places().iter().any(|p| p == "phone")));
+                let phone = t.left.iter().any(|n| on_phone(n));
                 if let Err((e, wait)) = self.ready(phone, t.yes, t.ours) {
                     asleep |= wait == Wait::Asleep;
                     // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
@@ -271,19 +323,19 @@ impl Clock {
     /// 남은 명령을 차례로. 끝까지 갔으면 true, 나중에 이어서 할 것이면 false.
     fn go(&self, t: &mut Turn) -> bool {
         while let Some(name) = t.left.first().cloned() {
-            let r = steps(&name).and_then(|steps| {
-                let (at, from) = (now(), Instant::now());
-                self.droid.film();
-                let r = self.lanes.handle(WHO, Request::Do { steps, brief: false }).0;
-                saved::note(&name, from.elapsed().as_secs_f64(), r.ok, &r.text);
-                self.keep(&name, &format!("{}_{name}_{}{}", at.replace(':', "").replace(' ', "_"), t.tried + 1, if r.ok { "" } else { STUCK }), &r.text);
-                if r.ok { Ok(saved::ended(&r.text).map(str::to_string)) } else { Err(r.text) }
+            let (at, from, py) = (now(), Instant::now(), script(&name).is_some());
+            self.droid.film();
+            let did = if py { Ok(launch(&name)) } else { steps(&name).map(|steps| { let r = self.lanes.handle(WHO, Request::Do { steps, brief: false }).0; (r.ok, r.text) }) };
+            let r = did.and_then(|(ok, text)| {
+                saved::note(&name, from.elapsed().as_secs_f64(), ok, &text);
+                self.keep(&name, &format!("{}_{name}_{}{}", at.replace(':', "").replace(' ', "_"), t.tried + 1, if ok { "" } else { STUCK }), &text);
+                if ok { Ok(saved::ended(&text).map(str::to_string)) } else { Err(text) }
             });
             let e = match r {
                 Err(e) => e,
                 Ok(end) => {
-                    // 사용자가 봐야 할 것이라 나머지가 끝나기를 기다리지 않고 알린다
-                    if let Some(w) = end { self.desk.tell(&name, &w, false); t.notes.push(format!("{name}: {w}")); }
+                    // stop은 사용자가 봐야 할 것이라 나머지가 끝나기를 기다리지 않고 알린다. 파이썬의 말은 한 일이라 끝에 함께 적는다
+                    if let Some(w) = end { if !py { self.desk.tell(&name, &w, false); } t.notes.push(format!("{name}: {w}")); }
                     t.left.remove(0);
                     (t.done, t.tried) = (t.done + 1, 0);
                     continue;
@@ -327,7 +379,7 @@ impl Clock {
             let _ = std::fs::write(dir.join(if n > 0 { format!("{hms}_{n}.jpg") } else { format!("{hms}.jpg") }), jpg);
         }
         // 요소를 알려 주는 앱은 찍지 않고 읽는다. 사용자가 보던 앱이거나 멈춘 폰이면 찍지 않는다
-        let phone = load(name).is_ok_and(|s| s.places().iter().any(|p| p == "phone"));
+        let phone = on_phone(name);
         let ours = |v: serde_json::Value| v["paused"] != true && v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == app);
         if !reel.is_empty() || !phone || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| ours(v)) { return; }
         let (r, jpg) = self.lanes.handle(WHO, Request::Shot { window: "phone".into(), max: None });
@@ -378,6 +430,15 @@ mod tests {
     fn the_phone_app_still_says_these() {
         let app = include_str!("../../phone/ctl/src/main/kotlin/io/github/gazuua/pcphone/Hands.kt");
         for t in ["사용자가 폰에서 멈춤", "화면을 찍지 못함 ($why)", "사라짐"] { assert!(app.contains(t), "{t}"); }
+    }
+
+    #[test]
+    fn why_a_script_stopped() {
+        for (err, want) in [
+            ("장부와 다름", "장부와 다름"),
+            ("Traceback (most recent call last):\n  File \"a.py\", line 3\n_pc.PcError: 1 open: a\n2 click 실패: text \"b\" 없음", "1 open: a\n2 click 실패: text \"b\" 없음"),
+            ("Traceback (most recent call last):\n  File \"a.py\", line 3\nKeyError: 'a'", "KeyError: 'a'"),
+        ] { assert_eq!(reason(err), want); }
     }
 
     fn plan(at: &str, day: Option<u8>) -> Plan { Plan { at: at.into(), day, say: "a".into(), since: "2026-01-10 09:00".into(), ..Plan::default() } }

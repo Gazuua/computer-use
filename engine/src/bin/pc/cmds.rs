@@ -74,12 +74,14 @@ fn about(src: &str) -> String {
 
 /// 그런 명령이 없으면 None, 있으면 돌리고 끝난 코드를 준다.
 pub fn run(name: &str, args: &[String]) -> Option<Result<u32, String>> {
-    let file = dir()?.join(format!("{name}.py"));
-    if name.starts_with(['_', '.']) || !file.is_file() { return None; }
+    if name.starts_with(['_', '.']) { return None; }
+    // 이 PC에만 두는 것이 먼저다. 그것도 commands의 도우미(_pc.py)를 쓴다
+    let file = [Some(saved::dir()), dir()].into_iter().flatten().map(|d| d.join(format!("{name}.py"))).find(|p| p.is_file())?;
     // SAFETY: 아직 다른 스레드가 없다
     unsafe {
         std::env::set_var("PYTHONUTF8", "1");
         std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
+        if let Some(d) = dir() { std::env::set_var("PYTHONPATH", d); }
     }
     let mut all = vec!["python".to_string(), file.to_string_lossy().into_owned()];
     all.extend_from_slice(args);
