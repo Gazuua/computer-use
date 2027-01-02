@@ -533,13 +533,13 @@ try {
   world.tour = null;
 
   // 줄마다 단추가 있는 목록. 하고 오면 단추가 「참여 완료」로 바뀐다
-  const list = { rows: [], in: 0, went: [] };
+  const list = { rows: [], in: 0, went: [], band: 0, hides: -1 };
   const line = (i, t, x, y, f = '') => ({ i, p: 1, c: f ? 'Button' : 'TextView', t, b: [x, y, x + 300, y + 60], f });
   world.tour = (j) => {
     if (j.op === 'state') return { pkg: 'com.event.test', app: '행사', locked: false };
-    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, ...(list.in ? [line(90, '상품 안내', 0, 300)] : [line(2, '오늘의 목록', 0, 50), ...list.rows.flatMap((r, k) => [line(10 + k * 2, r, 0, 300 + k * 200), line(11 + k * 2, list.went.includes(k) ? '참여 완료' : '2원', 600, 300 + k * 200, 'c')])])] };
+    if (j.op === 'tree') return { w: 1000, h: 2000, pkg: 'com.event.test', app: '행사', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: '' }, ...(list.in ? [line(90, '상품 안내', 0, 300)] : [line(2, '오늘의 목록', 0, 50), ...list.rows.flatMap((r, k) => [line(10 + k * 2, r, 0, 300 + k * 200), line(11 + k * 2, list.went.includes(k) ? '참여 완료' : k === list.hides && Date.now() < list.band ? '원' : '2원', 600, 300 + k * 200, 'c')])])] };
     if (j.op === 'act') { const k = (j.node - 11) / 2; list.went.push(k); list.in = 1; return null; }
-    if (j.op === 'key') { list.in = 0; return null; }
+    if (j.op === 'key') { list.in = 0; list.band = Date.now() + 4500; return null; }
     if (j.op === 'scroll') return 0;
   };
   const visit = { each: 'button "2원"', on: 'text "오늘의 목록"', repeat: [{ wait: 50 }] };
@@ -551,6 +551,9 @@ try {
   check('정한 줄 아래 그만큼만 누름', list.went.join() === '1,2' && o.includes('2개'), JSON.stringify(list) + o);
   o = await did({ ...visit, below: 'text "광고 보기"', within: 25 });
   check('다시 돌려도 그 아래 것까지 내려가지 않음', list.went.join() === '1,2' && o.includes('더 없음'), JSON.stringify(list) + o);
+  Object.assign(list, { rows: ['첫째', '둘째'], went: [], in: 0, hides: 1 }); await pc('look', 'phone'); await sleep(400);
+  o = await did(visit);
+  check('돌아온 화면에 잠깐 뜬 띠가 단추를 가려도 마저 누름', list.went.join() === '0,1' && o.includes('2개'), JSON.stringify(list) + o);
   // 여러 번 이어 뜨는 창
   const chain = ['선물 열기', '하나만 받을래요', '새 상자 받기', '나중에', '시작!']; let link = 0;
   world.tour = (j) => {

@@ -5,6 +5,7 @@
 //! item "홍길동, *"         *는 아무 글
 //! edit = ""                이름 없는 빈 칸. 이름 뒤에 쓰면 이름과 내용이 모두 맞는 것
 //! button "닫기" #2/3       같은 것 셋 가운데 둘째. 셋이 아니면 못 찾은 것으로 본다
+//! button "닫기" #1/*       몇 개든 첫째
 //! button "전송" [비활성]   그 상태일 때만
 //! notepad "제목*"          창은 종류 자리에 앱 이름. 크롬 탭은 chrome
 //! ```
@@ -20,7 +21,7 @@ const KINDS: [&str; 24] = [
 type Glob = Vec<String>;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Pick { kind: String, name: Option<Glob>, value: Option<Glob>, nth: Option<(usize, usize)>, states: Vec<String> }
+pub struct Pick { kind: String, name: Option<Glob>, value: Option<Glob>, /** 몇째 / 모두 몇 개 (None이면 몇 개든) */ nth: Option<(usize, Option<usize>)>, states: Vec<String> }
 
 /// 화면에 있는 것 하나.
 pub struct Seen<'a> { pub kind: &'a str, pub name: &'a str, pub value: &'a str, pub line: &'a str }
@@ -81,8 +82,8 @@ impl Pick {
         if let Some(r) = rest.strip_prefix('#') {
             let end = r.find(' ').unwrap_or(r.len());
             let (i, n) = r[..end].split_once('/')?;
-            let (i, n) = (i.parse().ok()?, n.parse().ok()?);
-            if i == 0 || i > n { return None; }
+            let (i, n): (usize, Option<usize>) = (i.parse().ok()?, if n == "*" { None } else { Some(n.parse().ok()?) });
+            if i == 0 || n.is_some_and(|n| i > n) { return None; }
             p.nth = Some((i, n));
             rest = r[end..].trim_start();
         }
@@ -122,10 +123,10 @@ impl Pick {
     pub fn one(&self, all: &[Seen]) -> Result<usize, String> {
         let hits: Vec<usize> = all.iter().enumerate().filter(|(_, s)| self.hit(s)).map(|(i, _)| i).collect();
         match (self.nth, hits.len()) {
-            (Some((i, n)), have) if have == n => Ok(hits[i - 1]),
+            (Some((i, n)), have) if n.map_or(have >= i, |n| have == n) => Ok(hits[i - 1]),
             (None, 1) => Ok(hits[0]),
             (_, 0) => Err(self.near(all)),
-            (Some((_, n)), have) => Err(format!("{n}개여야 하는데 {have}개")),
+            (Some((i, n)), have) => Err(format!("{}개여야 하는데 {have}개", n.unwrap_or(i))),
             (None, have) => Err(format!("{have}개라 하나로 정할 수 없음")),
         }
     }
@@ -194,6 +195,8 @@ mod tests {
         assert!(one("button \"닫기\"").is_err());
         assert_eq!(one("button \"닫기\" #2/2"), Ok(3));
         assert!(one("button \"닫기\" #2/3").unwrap_err().contains("3개여야"));
+        assert_eq!((one("button \"닫기\" #1/*"), one("button \"닫기\" #2/*"), one("item \"엄마, *\" #1/*")), (Ok(0), Ok(3), Ok(2)));
+        assert!(one("button \"닫기\" #3/*").unwrap_err().contains("3개여야") && one("button \"없음\" #1/*").is_err() && Pick::parse("button \"a\" #0/*").is_none());
         assert_eq!(one("button \"닫기\" [비활성]"), Ok(3));
         assert_eq!(one("edit = \"\""), Ok(4));
         assert_eq!(one("edit = \"친*\""), Ok(5));

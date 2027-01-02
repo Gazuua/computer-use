@@ -1,6 +1,6 @@
 //! 조작하는 폰. 폰 앱은 화면의 요소를 그대로 보내고 시킨 것만 누른다. 무엇을 보여 주고 무엇을 승인받을지는 여기서 정한다.
 use super::photo::{NO_AS, again, call_it, mended, near, pictured, under};
-use super::ready::{FILLING, LOADING, Look, Ready};
+use super::ready::{FILLING, LOADING, Look, PASSING, Ready};
 use super::rounds::Done;
 use super::*;
 use crate::eye::{self, Names, Pic};
@@ -696,6 +696,7 @@ impl Worker {
         let over = std::cell::Cell::new(false);
         // 더 밀리지 않은 때
         let mut last: Option<Instant> = None;
+        let back = (!done.is_empty()).then(Instant::now);
         for n in 0..SCREENS {
             let tall = self.me.mob.now.tall;
             let choose = |els: &[(u32, Item)]| -> Result<usize, String> {
@@ -704,7 +705,9 @@ impl Worker {
                 let skip: Vec<&[String]> = done.iter().enumerate().filter(|(i, d)| !d.over && !(over.get() && i + 1 == done.len())).map(|(_, d)| &d.names[..]).collect();
                 next_of(els, &row, &skip, tall).ok_or_else(|| "없음".to_string())
             };
-            let found = self.droid_settled(last.map_or(Duration::ZERO, |t| FILLING.saturating_sub(t.elapsed())), &[], choose);
+            let rest = |all: Duration, t: Instant| all.saturating_sub(t.elapsed());
+            let limit = last.map_or(Duration::ZERO, |t| rest(FILLING, t).max(back.map_or(Duration::ZERO, |t| rest(PASSING, t))));
+            let found = self.droid_settled(limit, &[], choose);
             if n == 0 && let Some(d) = done.last_mut() { d.over |= over.get(); }
             match found {
                 Ok(e) => {

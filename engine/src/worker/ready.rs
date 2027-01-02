@@ -13,6 +13,8 @@ const GLANCE: Duration = Duration::from_millis(300);
 pub(super) const LOADING: Duration = Duration::from_secs(2);
 /// 막 돌아왔으면 제목만 뜨고 목록은 아직일 수 있다. 목록의 끝인 것 같을 때 채워지기를 기다리는 시간
 pub(super) const FILLING: Duration = Duration::from_millis(1500);
+/// 하고 돌아온 화면에는 「받았어요」 같은 띠가 잠깐 떠서 아래쪽 단추를 가린다. 더 없다고 하기 전에 그것이 걷히기를 기다리는 시간
+pub(super) const PASSING: Duration = Duration::from_secs(8);
 /// 움직이는 화면이 멎기를 기다리는 시간. 게임처럼 늘 움직이는 앱인 것을 알면 짧게
 const MOVING: Duration = Duration::from_secs(4);
 const GAME: Duration = Duration::from_millis(900);
