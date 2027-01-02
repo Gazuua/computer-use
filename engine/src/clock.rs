@@ -2,7 +2,7 @@
 //! 폰의 일은 잠금이 풀리고 홈 화면이 보일 때 시작한다. 잠금은 풀 수 없고, 쓰는 중인 앱을 가로채지 않는다.
 //! `ask`면 그 시각에 폰으로 묻고 승인받은 다음 바로 시작한다.
 use crate::desk::{Card, Desk};
-use crate::droid::Droid;
+use crate::droid::{Droid, LENT};
 use crate::hand::Hand;
 use crate::lane::{Lane, Lanes};
 use crate::proto::{Request, Step};
@@ -192,8 +192,8 @@ fn reason(err: &str) -> String {
 }
 
 /// 이번 차례에 어디까지 했는지. 엔진이 꺼지면 잊고 처음부터 한다.
-/// `asked`는 기다리는 승인의 번호, `yes`는 승인받은 때. `notes`는 명령이 `stop`으로 남긴 말, `ours`는 우리가 폰을 놓은 때.
-struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool, asked: String, yes: Option<Instant>, notes: Vec<String>, ours: Option<Instant> }
+/// `asked`는 기다리는 승인의 번호, `yes`는 승인받은 때. `notes`는 명령이 `stop`으로 남긴 말, `ours`는 우리가 폰을 놓은 때. `lent`는 사용자가 「폰 쓰기」를 눌러 돌려받기를 기다리는 중.
+struct Turn { day: String, left: Vec<String>, done: usize, bad: Vec<String>, tried: u32, after: Instant, secs: f64, why: String, stuck: String, held: Option<Instant>, told: bool, asked: String, yes: Option<Instant>, notes: Vec<String>, ours: Option<Instant>, lent: bool }
 
 /// 엔진이 켜져 있는 동안 기억하는 것.
 #[derive(Default)]
@@ -205,9 +205,9 @@ struct Mem {
     lost: u32,
 }
 
-/// 못 시작하는 까닭이 어떻게 풀리는지: 기다리면, 폰이 깨면, 사용자가 손대야.
+/// 못 시작하는 까닭이 어떻게 풀리는지: 기다리면, 폰이 깨면, 사용자가 손대야, 「PC 이어서」를 누르면.
 #[derive(PartialEq)]
-enum Wait { Soon, Asleep, You }
+enum Wait { Soon, Asleep, You, Lent }
 
 /// `unit`은 기다리는 시간의 잣대. 시험에서만 줄인다.
 pub struct Clock { pub lanes: Arc<Lanes>, pub desk: Arc<Desk>, pub droid: Arc<Droid>, pub hand: Arc<Hand>, pub unit: Duration }
@@ -257,8 +257,14 @@ impl Clock {
             // 방금 거절한 것
             if mem.done.get(*name) == Some(day) { continue; }
             let p = &plans[*name];
-            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false, asked: String::new(), yes: None, notes: vec![], ours: None });
+            let t = mem.turns.entry((*name).clone()).or_insert_with(|| Turn { day: day.clone(), left: p.run.clone(), done: 0, bad: vec![], tried: 0, after: Instant::now(), secs: 0.0, why: String::new(), stuck: String::new(), held: None, told: false, asked: String::new(), yes: None, notes: vec![], ours: None, lent: false });
             if Instant::now() < t.after { continue; }
+            if t.lent {
+                let v = self.droid.try_call("state", serde_json::json!({}), Duration::from_secs(4)).and_then(Result::ok).map(|(v, _)| v);
+                if v.as_ref().is_none_or(|v| v["lent"] == true) { asleep |= v.is_none_or(|v| v["off"] == true); continue; }
+                // 「PC 이어서」를 누른 것이 시작해도 된다는 말이다. 승인도 홈 화면도 다시 기다리지 않는다
+                (t.lent, t.yes) = (false, Some(Instant::now()));
+            }
             if p.say.is_empty() {
                 if p.ask && t.yes.is_none_or(|at| at.elapsed() > self.unit * FRESH) {
                     if t.asked.is_empty() {
@@ -272,6 +278,7 @@ impl Clock {
                 let phone = t.left.iter().any(|n| on_phone(n));
                 if let Err((e, wait)) = self.ready(phone, t.yes, t.ours) {
                     asleep |= wait == Wait::Asleep;
+                    t.lent = wait == Wait::Lent;
                     // 그냥 두면 온종일 못 할 일이다. 다음 날 「못 함」으로 알면 늦다
                     if wait != Wait::You { t.held = None; }
                     // 승인한 사람은 바로 시작할 줄 안다
@@ -314,6 +321,7 @@ impl Clock {
         };
         if v["locked"] == true || v["off"] == true { return Err(("폰이 잠겨 있음".into(), Wait::Asleep)); }
         if v["paused"] == true { return you("폰에서 조작을 멈춰 둠"); }
+        if v["lent"] == true { return Err((LENT.into(), Wait::Lent)); }
         let front = v["pkg"].as_str().unwrap_or("");
         let given = yes.is_some_and(|at| front == APPROVER || at.elapsed() < self.unit * JUST);
         if !given && !front.contains("launcher") { return no("폰을 쓰는 중"); }
@@ -342,6 +350,11 @@ impl Clock {
                 }
             };
             t.why = format!("{name}: {}", saved::stuck(&e).1);
+            // 잠깐 가져간 것이라 안 된 것으로 치지 않고, 돌려받으면 이 명령부터 다시 한다
+            if crate::droid::lent(&e) {
+                (t.why, t.lent) = (LENT.into(), true);
+                return false;
+            }
             // 사용자가 멈췄거나 승인을 기다리면 이번에는 거기까지다
             let (ask, stop) = (e.contains("승인 필요 ["), crate::droid::paused(&e));
             if ask || stop {
@@ -380,7 +393,7 @@ impl Clock {
         }
         // 요소를 알려 주는 앱은 찍지 않고 읽는다. 사용자가 보던 앱이거나 멈춘 폰이면 찍지 않는다
         let phone = on_phone(name);
-        let ours = |v: serde_json::Value| v["paused"] != true && v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == app);
+        let ours = |v: serde_json::Value| v["paused"] != true && v["lent"] != true && v["pkg"].as_str().is_some_and(|p| !p.is_empty() && p == app);
         if !reel.is_empty() || !phone || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| ours(v)) { return; }
         let (r, jpg) = self.lanes.handle(WHO, Request::Shot { window: "phone".into(), max: None });
         if r.ok && !jpg.is_empty() { let _ = std::fs::write(dir.join(format!("{}.jpg", hms())), &jpg); }
@@ -388,7 +401,7 @@ impl Clock {
 
     /// 끝나면 이번에 새로 뜬 앱을 닫고 홈으로. 승인을 기다리거나, 그사이 사용자가 다른 앱으로 갔으면 그대로 둔다. 돌려주는 것은 못 닫은 까닭.
     fn leave(&self) -> String {
-        let here = |v: serde_json::Value| v["pkg"].as_str().is_some_and(|p| p.contains("launcher") || !p.is_empty() && p == self.droid.opened());
+        let here = |v: serde_json::Value| v["lent"] != true && v["pkg"].as_str().is_some_and(|p| p.contains("launcher") || !p.is_empty() && p == self.droid.opened());
         if self.desk.asking(Lane::Phone) || !self.droid.call("state", serde_json::json!({}), Duration::from_secs(4)).is_ok_and(|(v, _)| here(v)) { return String::new(); }
         let r = self.lanes.handle(WHO, Request::Tidy { start: false }).0;
         if !r.ok { return format!("앱을 닫지 못함: {}", r.text); }
@@ -429,7 +442,7 @@ mod tests {
     #[test]
     fn the_phone_app_still_says_these() {
         let app = include_str!("../../phone/ctl/src/main/kotlin/io/github/gazuua/pcphone/Hands.kt");
-        for t in ["사용자가 폰에서 멈춤", "화면을 찍지 못함 ($why)", "사라짐"] { assert!(app.contains(t), "{t}"); }
+        for t in ["사용자가 폰에서 멈춤", LENT, "화면을 찍지 못함 ($why)", "사라짐"] { assert!(app.contains(t), "{t}"); }
     }
 
     #[test]

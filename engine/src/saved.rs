@@ -90,7 +90,7 @@ pub fn last_tab(text: &str) -> Option<&str> {
 /// 저장한 명령을 한 번 돌린 기록. 넣은 값은 적지 않는다. `text`는 멈췄을 때 엔진의 답.
 pub fn note(name: &str, secs: f64, ok: bool, text: &str) {
     let (step, why) = stuck(text);
-    let state = if ok { "완료" } else if text.contains("승인 필요 [") { "승인 대기" } else { "멈춤" };
+    let state = if ok { "완료" } else if text.contains("승인 필요 [") { "승인 대기" } else if crate::droid::lent(text) { "폰 씀" } else { "멈춤" };
     let place = if let Some(t) = ended(text).filter(|_| ok) { t.into() } else if ok || state == "승인 대기" { Value::Null } else if step.is_empty() { why.into() } else { format!("{step}: {why}").into() };
     let row = vec![name.into(), state.into(), format!("{secs:.1}초").into(), place];
     let _ = sheets::add(sheets::LOG, sheets::More { cols: ["명령", "상태", "걸린 시간", "멈춘 곳"].map(String::from).into(), rows: vec![row] });

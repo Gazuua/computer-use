@@ -88,6 +88,7 @@ fn serve(pipe: HANDLE, lanes: &Lanes, desk: &Desk, link: &Link, hand: &Hand, dro
  let droid = match (droid.known(), droid.up()) { (false, _) => String::new(), (_, false) => ", 폰 조작 끊김".into(), _ => format!(", 폰 조작 연결됨 {}", droid.about()["version"].as_str().unwrap_or_default()).trim_end().to_string() };
             say(true, format!("엔진 켜짐{}, {phone}, {chrome}{droid}", if STOP.load(Ordering::SeqCst) { ", 정지 상태" } else if NO_KEY.load(Ordering::SeqCst) { ", 긴급 정지 키 없음" } else { "" }))
         }
+        Ok(Request::Wait { code, secs }) if matches!(code.as_str(), "phone" | "폰") => match droid.back(Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })) { Ok(t) => say(true, t), Err(e) => say(false, e) },
         Ok(Request::Wait { code, secs }) => (desk.wait(&code, Duration::from_secs(if secs == 0 { u32::MAX as u64 } else { secs })), vec![]),
         Ok(Request::Fetch { what }) => match desk.fetch(&what) { Ok(t) => say(true, t), Err(e) => say(false, e) },
         Ok(Request::Board { since, wait, app }) => {

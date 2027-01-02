@@ -396,7 +396,7 @@ impl Worker {
             None => "phone [조작 중]".into(),
             Some(Ok((v, _))) => {
                 let s = |k: &str| v[k].as_str().unwrap_or("");
-                let state = [("locked", " [잠김]"), ("off", " [화면 꺼짐]"), ("paused", " [사용자가 멈춤]")].iter().filter(|(k, _)| v[*k] == true).map(|(_, t)| *t).collect::<String>();
+                let state = [("locked", " [잠김]"), ("off", " [화면 꺼짐]"), ("paused", " [사용자가 멈춤]"), ("lent", " [사용자가 쓰는 중]")].iter().filter(|(k, _)| v[*k] == true).map(|(_, t)| *t).collect::<String>();
                 format!("phone \"{}\" {}{state}", squeeze(s("app"), 80), s("pkg"))
             }
             Some(Err(e)) => format!("phone [{e}]"),

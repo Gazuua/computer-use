@@ -12,7 +12,9 @@ const LINK = { ok: '연결됨', new: '등록 전', ts: 'Tailscale 꺼짐', pc: '
 const $ = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids.filter((k) => k || k === 0)); return e; };
 const icon = (n) => { const t = document.createElement('template'); t.innerHTML = `<svg class="hqi" viewBox="0 0 16 16" aria-hidden="true">${ICON[n]}</svg>`; return t.content.firstChild; };
 const btn = (text, fn) => { const b = $('button', 'btn', text); b.type = 'button'; b.onclick = fn; return b; };
-const row = (ic, name, val, end, cls = '') => $('div', 'set', icon(ic), $('span', 'n', name), $('span', 'v num ' + cls, val), end);
+const row = (ic, name, val, end, cls = '') => $('div', 'set', icon(ic), $('span', 'n', name), $('span', 'v num ' + cls, val), ...[end].flat());
+
+const set = (text, paused = false, lent = false) => btn(text, () => { ctl.set(paused, lent); draw(); });
 
 // 「다시」를 눌렀는데 바로 실패하면 화면이 그대로라 안 눌린 것 같다. 잠깐은 「연결 중」으로 둔다
 let trying = 0;
@@ -23,15 +25,16 @@ function draw() {
   if (Date.now() < trying && s.link !== 'ok') s.link = 'wait';
   document.documentElement.dataset.theme = s.dark ? 'dark' : 'light';
   document.documentElement.style.setProperty('--fs-k', s.scale || 1);
-  const good = s.link === 'ok' && !s.paused, bad = ['ts', 'pc', 'net'].includes(s.link);
-  const word = s.link === 'ok' && s.paused ? '멈춤' : s.link === 'off' && !s.on ? '' : LINK[s.link];
+  const held = s.paused ? '멈춤' : s.lent ? '폰 쓰는 중' : '';
+  const good = s.link === 'ok' && !held, bad = ['ts', 'pc', 'net'].includes(s.link);
+  const word = s.link === 'ok' && held ? held : s.link === 'off' && !s.on ? '' : LINK[s.link];
   root.replaceChildren(
     $('header', 'ph-top', $('h1', 'ph-title', '폰 조작'), $('span', 'link' + (bad ? ' bad' : ''), $('span', 'lamp ' + (good ? 'l-run' : bad ? 'l-bad' : 'l-idle')), good ? '' : word)),
     $('main', 'ph-body', $('section', '',
       s.link === 'new' ? row('link', '등록 번호', `${s.digits.slice(0, 4)} ${s.digits.slice(4)}`, null, 'code') : row('link', 'PC', s.link === 'off' ? '등록됨' : LINK[s.link], bad && btn('다시', again)),
       row('hand', '접근성', s.on ? '켜짐' : '꺼짐', !s.on && btn('켜기', () => ctl.access())),
       !s.on && row('lock', '막히면', '⋮ → 제한된 설정 허용', btn('앱 정보', () => ctl.info())),
-      row('pause', 'PC의 조작', s.paused ? '멈춤' : '허용', btn(s.paused ? '허용' : '멈춤', () => { ctl.pause(!s.paused); draw(); })),
+      row('pause', 'PC의 조작', held || '허용', s.paused ? set('허용') : s.lent ? set('이어서') : [set('폰 쓰기', false, true), set('멈춤', true)]),
       row('power', '배터리 제한', s.battery ? '없음' : '있음', !s.battery && btn('풀기', () => ctl.battery())),
       row('info', '버전', s.version))));
 }

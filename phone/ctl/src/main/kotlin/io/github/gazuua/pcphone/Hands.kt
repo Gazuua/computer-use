@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
 /**
  * PC가 시킨 일을 이 폰에서 한다. 화면의 요소를 그대로 보내고, 시킨 것을 누른다
  * - 무엇을 보여 주고 무엇을 승인받을지는 PC의 엔진이 정한다 (engine/src/worker/droid.rs)
- * - 여기서 스스로 지키는 것: 승인 앱과 이 앱은 읽지도 누르지도 않는다 · 비밀번호 칸의 글은 보내지 않고 넣지도 않는다 · 사용자가 멈추면 아무것도 하지 않는다
+ * - 여기서 스스로 지키는 것: 승인 앱과 이 앱은 읽지도 누르지도 않는다 · 비밀번호 칸의 글은 보내지 않고 넣지도 않는다 · 사용자가 멈추거나 폰을 쓰는 동안에는 아무것도 하지 않는다
  */
 class Hands : AccessibilityService() {
     companion object {
@@ -43,9 +43,14 @@ class Hands : AccessibilityService() {
         private const val MOST = 1500 // 한 번에 보내는 요소
         private const val GONE = "그 요소가 화면에서 사라짐. look을 다시 하세요"
 
-        fun paused(c: Context) = c.getSharedPreferences("ctl", MODE_PRIVATE).getBoolean("paused", false)
-        fun pause(c: Context, on: Boolean) {
-            c.getSharedPreferences("ctl", MODE_PRIVATE).edit().putBoolean("paused", on).apply()
+        private fun kept(c: Context) = c.getSharedPreferences("ctl", MODE_PRIVATE)
+        fun paused(c: Context) = kept(c).getBoolean("paused", false)
+        /** 「폰 쓰기」를 누르고 아직 「PC 이어서」를 누르지 않았다 */
+        fun lent(c: Context) = kept(c).getBoolean("lent", false)
+        /** 허용(둘 다 아님) · 멈춤 · 사용자가 폰을 씀 */
+        fun set(c: Context, paused: Boolean = false, lent: Boolean = false) {
+            kept(c).edit().putBoolean("paused", paused).putBoolean("lent", lent).apply()
+            now?.pill?.run { if (lent) lend() else hide() }
             MainActivity.changed()
         }
     }
@@ -62,7 +67,8 @@ class Hands : AccessibilityService() {
 
     @Suppress("DEPRECATION")
     override fun onServiceConnected() {
-        pill = Pill(this) { pause(this, true) }
+        pill = Pill(this, { set(this, lent = true) }, { set(this, paused = true) }, { set(this) })
+        if (lent(this)) pill.lend()
         wake = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "pcphone:hands")
         wake.setReferenceCounted(false)
         now = this
@@ -90,7 +96,7 @@ class Hands : AccessibilityService() {
     /** Link 의 스레드 하나에서만 부른다 */
     fun run(op: String, a: JSONObject): Reply {
         if (op == "state") return Reply(state())
-        if (paused(this)) throw Stop("사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함")
+        allowed()
         ready()
         if (op == "shot") { pill.clear(); return shot(a.optInt("max", 1600)).also { pill.show() } }
         pill.show()
@@ -110,11 +116,17 @@ class Hands : AccessibilityService() {
         return r
     }
 
+    /** 누르기 직전에도 부른다. 일을 받은 뒤에 사용자가 단추를 눌렀을 수 있다 */
+    private fun allowed() {
+        if (paused(this)) throw Stop("사용자가 폰에서 멈춤. 폰의 「폰 조작」 앱에서 다시 허용해야 함")
+        if (lent(this)) throw Stop("사용자가 폰을 쓰는 중")
+    }
+
     // ---- 상태 ----
 
     private fun state(): JSONObject {
         val pkg = active()?.root?.packageName?.toString().orEmpty()
-        return JSONObject().put("pkg", pkg).put("app", label(pkg)).put("paused", paused(this))
+        return JSONObject().put("pkg", pkg).put("app", label(pkg)).put("paused", paused(this)).put("lent", lent(this))
             .put("off", !getSystemService(PowerManager::class.java).isInteractive).put("locked", getSystemService(KeyguardManager::class.java).isDeviceLocked)
     }
 
@@ -248,7 +260,11 @@ class Hands : AccessibilityService() {
             override fun onCancelled(d: GestureDescription) { done.countDown() }
         }, null)
         done.await(if (sent) strokes.maxOf { it.startTime + it.duration } + 2_000 else 0, TimeUnit.MILLISECONDS)
-        if (!ok) throw Stop("손가락 누르기가 끊김. 사용자가 폰을 만지는 중일 수 있음")
+        if (ok) return
+        // 사용자의 손가락이 닿으면 끊긴다. 누른 것이 「폰 쓰기」였는지 보고 말한다
+        Thread.sleep(300)
+        allowed()
+        throw Stop("손가락 누르기가 끊김. 사용자가 폰을 만지는 중일 수 있음")
     }
 
     private fun touch(a: JSONObject): Any? {
@@ -261,6 +277,7 @@ class Hands : AccessibilityService() {
             if (hidden { it.contains(x, y) }) throw Stop("승인 앱과 「폰 조작」 앱은 누르지 않음")
             pill.yield(x, y)
         }
+        allowed()
         val (x, y) = p.first()
         if (p.size == 1) {
             val dot = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
@@ -284,6 +301,7 @@ class Hands : AccessibilityService() {
         val b = Rect(screen()).also { r -> n?.getBoundsInScreen(r) }
         var went = 0
         repeat(a.getInt("pages")) {
+            allowed()
             val from = SystemClock.uptimeMillis()
             if (a.optBoolean("finger")) {
                 val (low, high) = (b.top + b.height() * 3 / 4) to (b.top + b.height() / 4)

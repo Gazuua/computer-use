@@ -84,7 +84,8 @@ const world = {
         return null;
       }
     }
-    if (j.op === 'state') return { pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', locked: this.locked };
+    if (j.op === 'state') return { pkg, app: pkg === 'com.shop.test' ? '가게' : '홈', locked: this.locked, paused: this.paused, lent: this.lent };
+    if (this.lent) throw new Error('사용자가 폰을 쓰는 중');
     if (this.locked) throw new Error('폰이 잠겨 있음. 사용자가 풀어야 함');
     if (j.op === 'tree' && this.blank > 0) { this.blank--; return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: [{ i: 1, c: 'FrameLayout', b: [0, 0, 1000, 2000], f: 'c' }] }; } // 막 뜨는 중
     if (j.op === 'tree' && this.slow > 0) { this.slow--; return { w: 1000, h: 2000, pkg, app: '가게', title: '', nodes: this.nodes().filter((n) => [1, 10, 11].includes(n.i)) }; } // 결과가 오는 중
@@ -292,6 +293,24 @@ try {
   o = await pc('가게찾기', '사이다');
   check('이미 그 앱이면 열기를 건너뜀', o.code === 0 && world.rows[0] === '사이다 가' && world.log.filter((l) => l === 'open').length === opens, o.out);
   check('폰을 볼 때 명령을 알려 줌', (await pc('look', 'phone')).out.includes('저장한 명령: 가게찾기 <물건>'));
+
+  // 「폰 쓰기」
+  world.lent = true;
+  const was = world.at, from = world.log.length;
+  o = (await go({ key: 'home', in: 'phone' }, { open: '가게', in: 'phone' })).out;
+  check('사용자가 폰을 쓰는 동안은 첫 단계에서 멈추고 기다리는 법을 알려 줌', o.includes('1 key 실패: 사용자가 폰을 쓰는 중') && o.includes('code "phone"'), o);
+  check('거절당하면 남은 단계를 보내지 않음', !world.log.slice(from).includes('open') && world.at === was, world.log.slice(from));
+  check('보거나 찍으려 해도 같은 답', (await pc('shot', 'phone')).out.includes('code "phone"') && (await pc('look', 'phone')).out.includes('code "phone"'));
+  check('목록에 사용자가 쓰는 중으로 보임', /^phone .*\[사용자가 쓰는 중\]/m.test((await pc('look')).out), (await pc('look')).out);
+  o = await pc('wait', 'phone', '1');
+  check('아직이면 아직이라고 함', o.code !== 0 && o.out.includes('아직 사용자가 폰을 쓰는 중'), o.out);
+  const until = pc('wait', 'phone'); await sleep(300); world.lent = false; o = await until;
+  check('「PC 이어서」를 누르면 기다림이 끝나고 앞의 앱을 알려 줌', o.code === 0 && o.out.includes('폰을 쓸 수 있음') && o.out.includes('"가게"'), o.out);
+  world.lent = true;
+  const halt = pc('wait', 'phone'); await sleep(300); Object.assign(world, { lent: false, paused: true }); o = await halt;
+  check('쓰다가 멈추면 기다림도 끝남', o.code !== 0 && o.out.includes('사용자가 폰에서 멈춤'), o.out);
+  world.paused = false;
+  check('돌려받으면 이어서 됨', (await go({ key: 'home', in: 'phone' })).code === 0 && world.at === 'home');
 
   // 잠김 · 끊김
   world.locked = true;

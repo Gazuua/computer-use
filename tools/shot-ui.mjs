@@ -21,7 +21,7 @@ const shots = {
 };
 // 폰 조작 앱
 const hand = { link: 'ok', on: true, digits: '48201957', paused: false, battery: true, version: '1.1', dark: false, scale: 1.15 };
-const hands = { 'c-first': { ...hand, link: 'new', on: false, battery: false }, 'c-ok': hand, 'c-stop': { ...hand, paused: true, dark: true }, 'c-down': { ...hand, link: 'ts' } };
+const hands = { 'c-first': { ...hand, link: 'new', on: false, battery: false }, 'c-ok': hand, 'c-stop': { ...hand, paused: true, dark: true }, 'c-down': { ...hand, link: 'ts' }, 'c-use': { ...hand, lent: true } };
 for (const [name, s] of [...Object.entries(shots), ...Object.entries(hands)]) {
   const mine = name in hands, js = mine ? 'ctl.js' : 'app.js';
   const html = fs.readFileSync(mine ? path.join(ctl, 'ctl.html') : path.join(web, 'index.html'), 'utf8').replace('<head>', `<head><base href="${pathToFileURL(web)}/">`)

@@ -2,11 +2,13 @@
 //! 등록한 열쇠로 서명한 폰만 붙는다. 오가는 것은 붙을 때 나눈 일회용 열쇠로 잠그므로 중계는 내용을 모른다.
 use crate::hand::{Keys, pair};
 use crate::phone::{Phone, random_hex, unhex};
+use crate::worker::STOP;
 use p256::ecdh::diffie_hellman;
 use p256::pkcs8::DecodePublicKey;
 use p256::PublicKey;
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -16,7 +18,15 @@ pub const GONE: &str = "연결이 바뀜";
 pub const NEW: &str = "등록 전";
 /// 폰 앱이 하는 말. 사용자가 다시 허용할 때까지는 무엇을 시켜도 이 답이다
 const PAUSED: &str = "사용자가 폰에서 멈춤";
-pub fn paused(e: &str) -> bool { e.contains(PAUSED) }
+/// 사용자가 「폰 쓰기」를 눌렀다. 「PC 이어서」를 누르면 풀린다
+pub const LENT: &str = "사용자가 폰을 쓰는 중";
+const LENT_HOW: &str = ". 더 누르지 말고 wait에 code \"phone\"으로 기다렸다가, 돌려받으면 look부터 다시 하세요";
+/// 폰에서 멈췄거나 사용자가 폰을 쓴다. 기다리던 단계도 바로 끝낸다.
+pub fn paused(e: &str) -> bool { e.contains(PAUSED) || lent(e) }
+pub fn lent(e: &str) -> bool { e.contains(LENT) }
+/// 돌려받기를 기다리는 동안 물어보는 간격. 오래 쓰면 뜸하게 묻는다
+const ASK: Duration = Duration::from_secs(3);
+const ASK_SLOW: Duration = Duration::from_secs(10);
 const DOWN: &str = "폰이 연결돼 있지 않음. 폰에서 「폰 조작」 앱의 접근성이 켜져 있고 Tailscale이 켜져 있는지 보세요";
 /// 끊겼다가 다시 붙는 것을 기다려 주는 시간
 const REJOIN: Duration = Duration::from_secs(6);
@@ -176,7 +186,9 @@ impl Droid {
             if s.back.as_ref().is_some_and(|b| b.0 == id) && let Some((_, mut v, blob)) = s.back.take() {
                 if op == "open" && let Some(p) = v["value"]["pkg"].as_str() { s.opened = p.into(); }
                 if v["ok"] == true { s.frame(op, &v["value"], &blob); }
-                return if v["ok"] == true { Ok((v["value"].take(), blob)) } else { Err(v["error"].as_str().unwrap_or("폰의 답이 이상함").to_string()) };
+                if v["ok"] == true { return Ok((v["value"].take(), blob)); }
+                let e = v["error"].as_str().unwrap_or("폰의 답이 이상함");
+                return Err(if lent(e) { format!("{e}{LENT_HOW}") } else { e.to_string() });
             }
             let sent = s.job.as_ref().is_some_and(|j| j.sent);
             let left = if sent { limit } else { REJOIN.min(limit) }.saturating_sub(t.elapsed());
@@ -185,6 +197,25 @@ impl Droid {
                 return Err(if sent { "폰이 답하지 않음. 시킨 것은 됐을 수 있으니 look으로 확인하세요".into() } else { DOWN.to_string() });
             }
             s = self.cv.wait_timeout(s, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// 사용자가 폰을 다 쓸 때까지 기다린다. 앞에 있는 앱이 그대로인지는 모르므로 알려 준다.
+    pub fn back(&self, limit: Duration) -> R<String> {
+        let (t, mut lost) = (Instant::now(), None);
+        loop {
+            let why = match self.call("state", json!({}), Duration::from_secs(4)) {
+                Ok((v, _)) if v["paused"] == true => return Err(format!("{PAUSED}. 다시 허용하기 전에는 할 수 없음")),
+                Ok((v, _)) if v["lent"] != true => return Ok(format!("폰을 쓸 수 있음. 지금 앞에 있는 앱: \"{}\". 화면이 달라졌을 수 있으니 look부터 하세요", v["app"].as_str().unwrap_or(""))),
+                Ok(_) => { lost = None; format!("아직 {LENT}. 다시 기다리세요") }
+                // 잠깐 끊긴 것은 기다린다
+                Err(e) if !self.known() || lost.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(60) => return Err(e),
+                Err(e) => e,
+            };
+            if STOP.load(Ordering::SeqCst) { return Err("엔진이 정지돼 있음".into()); }
+            let left = limit.saturating_sub(t.elapsed());
+            if left.is_zero() { return Err(why); }
+            std::thread::sleep(left.min(if t.elapsed() < Duration::from_secs(300) { ASK } else { ASK_SLOW }));
         }
     }
 

@@ -20,7 +20,7 @@ import android.widget.FrameLayout
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 
-/** 등록 번호 · 접근성 켜기 · 멈춤. 앱 안에 든 화면(assets/web/ctl.html)만 띄우고 바깥 주소는 열지 않는다 */
+/** 등록 번호 · 접근성 켜기 · 폰 쓰기 · 멈춤. 앱 안에 든 화면(assets/web/ctl.html)만 띄우고 바깥 주소는 열지 않는다 */
 class MainActivity : Activity() {
     companion object {
         private const val HOME = "https://app.invalid/"
@@ -112,7 +112,7 @@ class MainActivity : Activity() {
     private inner class Bridge {
         @JavascriptInterface
         fun state(): String = JSONObject().put("link", Link.state).put("on", Hands.now != null).put("digits", runCatching { Ident.digits }.getOrDefault(""))
-            .put("paused", Hands.paused(this@MainActivity)).put("battery", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
+            .put("paused", Hands.paused(this@MainActivity)).put("lent", Hands.lent(this@MainActivity)).put("battery", getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName))
             .put("version", BuildConfig.VERSION_NAME).put("dark", night()).put("scale", resources.configuration.fontScale).toString()
 
         @JavascriptInterface
@@ -125,7 +125,7 @@ class MainActivity : Activity() {
         fun battery() = go(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
 
         @JavascriptInterface
-        fun pause(on: Boolean) = Hands.pause(this@MainActivity, on)
+        fun set(paused: Boolean, lent: Boolean) = Hands.set(this@MainActivity, paused, lent)
 
         @JavascriptInterface
         fun retry() { if (front) Link.retry(applicationContext) }
